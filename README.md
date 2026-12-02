@@ -26,10 +26,12 @@ results, reviewer notes and hints, and updates live as you commit.
 |---|---|---|---|
 | [`challenges/wc`](challenges/wc) | 3 | any | A tiny `wc`: lines, words, bytes |
 | [`challenges/pid`](challenges/pid) | 8 | any (written for C) | A PID controller with clamping, anti-windup, a plant simulator and a gain tuner |
+| [`challenges/numpy`](challenges/numpy) | 20 | Python + numpy | NumPy from zero: dtypes, shapes, slicing, fancy indexing, boolean masks, broadcasting, ufuncs, reductions, reshaping, sorting, `where`, linear algebra, `default_rng`, sliding windows, mini-batch linear regression, and vectorised K-Means |
 | [`challenges/rl`](challenges/rl) | 24 | Python + numpy | Reinforcement learning from scratch: CartPole and Pendulum physics, tabular Q-learning, an MLP with backprop and Adam, DQN, PPO, and hyperparameter search |
 
 The tests only see your program's stdin and stdout, so any course can be done in any language. The
-RL course leans on Python because its later stages train neural networks.
+NumPy and RL courses lean on Python — `challenges/numpy` teaches NumPy from scratch and leads directly
+into `challenges/rl`, whose later stages train neural networks with NumPy.
 
 The RL course follows Shawn Hymel's
 [reinforcement-learning-demos](https://github.com/ShawnHymel/reinforcement-learning-demos), rebuilding
@@ -38,7 +40,7 @@ by hand what those notebooks get from gymnasium and Stable-Baselines3.
 ## Requirements
 
 - Rust (to build tutor), git, and whatever your course needs (`gcc` for the PID course in C, Python 3
-  with numpy for the RL course).
+  with numpy for the NumPy and RL courses).
 - Python 3, to run reference solutions when verifying or creating courses.
 - Optional: [Claude Code](https://claude.com/claude-code), installed and logged in, for hints and
   `tutor new`. tutor calls it as `claude -p`. Without it, everything else still works.
