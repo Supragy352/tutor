@@ -1,0 +1,709 @@
+title = "NumPy from scratch"
+reference = "python reference/main.py"
+
+[[stages]]
+name = "Arrays, dtypes, and memory layout"
+instructions = '''
+Python lists can hold anything — an integer next to a string next to another list — so Python has to
+store a pointer to a separate boxed object for every element. **NumPy** takes the opposite trade-off:
+an `ndarray` stores a single contiguous block of memory where every element has the exact same fixed
+binary type, called its **`dtype`**. That layout lets NumPy hand whole arrays straight to compiled C
+loops instead of stepping through Python objects one by one.
+
+Every array exposes four core memory attributes:
+
+- `dtype`: the element type (`int32`, `int64`, `float32`, `float64`, ...).
+- `size`: total number of elements.
+- `itemsize`: bytes per element (`4` for 32-bit types, `8` for 64-bit types).
+- `nbytes`: total buffer size in bytes (`size * itemsize`).
+
+Choosing a dtype is not just about memory — it affects precision too. A `float32` only has 24 bits of
+significand (~7 decimal digits), so integers larger than 2^24 (`16777216`) lose precision when stored
+as `float32`, whereas `float64` keeps 53 bits (~15–17 digits).
+
+Your program is `numpy_course.py`, and each stage adds one subcommand (for example,
+`python numpy_course.py inspect float32`). For this stage:
+
+- **Command:** `numpy_course.py inspect DTYPE`, where `DTYPE` is one of `int32`, `int64`, `float32`,
+  or `float64`.
+- **Stdin:** zero or more whitespace-separated numbers. Parse tokens as integers for integer dtypes
+  and as floats for float dtypes, and build a 1D NumPy array with that `dtype`. If stdin has no
+  numbers, build an empty 1D array of that `dtype`.
+- **Stdout:**
+  - Line 1: `dtype=<dtype> size=<size> itemsize=<itemsize> nbytes=<nbytes>`
+  - Line 2: the array's elements on one line separated by single spaces, or `empty` when `size == 0`.
+    Print integer dtypes as plain integers (`10 -4 0`), and float dtypes to 4 decimal places.
+
+**Formatting for the whole course:** unless a stage asks for integers, every floating-point number is
+printed to **exactly 4 decimal places** (`1.2500`, `-3.5000`), and any value that would format as
+`-0.0000` must print as `0.0000`. Blank lines in stdin are ignored, and when a stage passes multiple
+arrays on stdin they are separated by a line containing `---`.
+'''
+tests = [
+  { args = ["inspect", "int32"], stdin = "10 -4 0 255\n", expect = "dtype=int32 size=4 itemsize=4 nbytes=16\n10 -4 0 255" },
+  { args = ["inspect", "int64"], stdin = "10000000000 -42 7\n", expect = "dtype=int64 size=3 itemsize=8 nbytes=24\n10000000000 -42 7" },
+  { args = ["inspect", "float32"], stdin = "16777217 -0.00001 0.125 -3.5\n", expect = "dtype=float32 size=4 itemsize=4 nbytes=16\n16777216.0000 0.0000 0.1250 -3.5000" },
+  { args = ["inspect", "float64"], stdin = "\n", expect = "dtype=float64 size=0 itemsize=8 nbytes=0\nempty" },
+]
+
+[[stages]]
+name = "Array builders, shape, and ndim"
+instructions = '''
+In real numerical code you rarely build arrays by hand from Python lists. NumPy provides factory
+functions that allocate and fill arrays directly in C:
+
+- `np.zeros((R, C))`, `np.ones((R, C))`, and `np.full((R, C), val)` create 2D arrays of constant
+  values.
+- `np.arange(start, stop, step)` creates a 1D range over the half-open interval `[start, stop)` by
+  fixed step size.
+- `np.linspace(start, stop, n)` creates `n` evenly spaced points over the **closed** interval
+  `[start, stop]` — much safer than `arange` when you care about the exact count and endpoints.
+- `np.eye(n)` creates the `n x n` identity matrix (1s on the main diagonal, 0s elsewhere).
+
+Every array has a **`ndim`** (number of axes: 1 for a vector, 2 for a matrix, 3 for a batch of
+matrices) and a **`shape`** tuple giving the length along each axis. For a 2D array with `R` rows
+and `C` columns, `ndim == 2`, `shape == (R, C)`, and `size == R * C`.
+
+- **Command:** `numpy_course.py create KIND [ARGS...]`, always producing `float64` arrays:
+  - `zeros R C`
+  - `ones R C`
+  - `full R C VAL`
+  - `arange START STOP STEP`
+  - `linspace START STOP N`
+  - `eye N`
+- **Stdout:**
+  - Line 1: `ndim=<ndim> shape=<shape> size=<size>`, where `<shape>` joins dimensions with `x` (so
+    `(5,)` prints as `5`, and `(2, 3)` prints as `2x3`).
+  - Remaining lines: the array values to 4 decimal places (1 line for 1D arrays, `R` lines for 2D
+    arrays, or `empty` if `size == 0`).
+'''
+tests = [
+  { args = ["create", "zeros", "2", "3"], expect = "ndim=2 shape=2x3 size=6\n0.0000 0.0000 0.0000\n0.0000 0.0000 0.0000" },
+  { args = ["create", "ones", "3", "2"], expect = "ndim=2 shape=3x2 size=6\n1.0000 1.0000\n1.0000 1.0000\n1.0000 1.0000" },
+  { args = ["create", "full", "2", "2", "-1.25"], expect = "ndim=2 shape=2x2 size=4\n-1.2500 -1.2500\n-1.2500 -1.2500" },
+  { args = ["create", "arange", "0", "2.5", "0.5"], expect = "ndim=1 shape=5 size=5\n0.0000 0.5000 1.0000 1.5000 2.0000" },
+  { args = ["create", "linspace", "-1", "1", "5"], expect = "ndim=1 shape=5 size=5\n-1.0000 -0.5000 0.0000 0.5000 1.0000" },
+  { args = ["create", "eye", "3"], expect = "ndim=2 shape=3x3 size=9\n1.0000 0.0000 0.0000\n0.0000 1.0000 0.0000\n0.0000 0.0000 1.0000" },
+]
+
+[[stages]]
+name = "1D and 2D indexing and slicing"
+instructions = '''
+With Python lists of lists you have to write `grid[r][c]`, and slicing a column requires a loop. In
+NumPy you pass a tuple of indices and slices directly inside one pair of brackets: `a[row_spec,
+col_spec]`.
+
+Each axis accepts either:
+
+- An **integer index** (`0`, `2`, `-1` for the last element): selects that single position and
+  **drops** that axis from the result's `ndim`. Indexing both axes of a 2D matrix with integers yields
+  a 0D scalar (`ndim == 0`, `shape == ()`).
+- A **slice** (`start:stop:step`, where any part can be omitted, e.g. `:`, `1:3`, `::2`, `::-1`):
+  keeps that axis in the output, even if only one row or column matches.
+
+Crucially, basic slicing in NumPy returns a **view** into the same memory buffer — it does not copy
+the underlying data, only adjusts the starting offset and stride. That makes slicing O(1) even on
+gigabyte arrays.
+
+- **Command:** `numpy_course.py slice ROW_SPEC COL_SPEC`
+- **Stdin:** a 2D `float64` matrix (one row of whitespace-separated numbers per line).
+- **Args:** each spec is either a signed integer (no `:`) or a Python slice string with one or two
+  colons (`start:stop` or `start:stop:step`, with empty parts meaning `None`).
+- **Stdout:**
+  - Line 1: `ndim=<ndim> shape=<shape>`, using `scalar` for 0D arrays.
+  - Remaining lines: the sliced values to 4 decimal places (or `empty` if `size == 0`).
+'''
+tests = [
+  { args = ["slice", "1:3", "0:2"], stdin = "1 2 3 4\n5 6 7 8\n9 10 11 12\n", expect = "ndim=2 shape=2x2\n5.0000 6.0000\n9.0000 10.0000" },
+  { args = ["slice", "-1", "::-1"], stdin = "1 2 3 4\n5 6 7 8\n9 10 11 12\n", expect = "ndim=1 shape=4\n12.0000 11.0000 10.0000 9.0000" },
+  { args = ["slice", "::2", "1::2"], stdin = "1 2 3 4\n5 6 7 8\n9 10 11 12\n13 14 15 16\n", expect = "ndim=2 shape=2x2\n2.0000 4.0000\n10.0000 12.0000" },
+  { args = ["slice", "1", "-2"], stdin = "1.5 2.5 3.5\n4.5 5.5 6.5\n", expect = "ndim=0 shape=scalar\n5.5000" },
+]
+
+[[stages]]
+name = "Fancy indexing and gathering"
+instructions = '''
+Basic slicing can only pick evenly spaced strided blocks. When you need arbitrary rows, reordered
+columns, repeated entries, or specific `(row, col)` coordinates, you use **integer-array (fancy)
+indexing**:
+
+- `M[row_indices]` gathers the listed rows in any order, allowing duplicates and negative indices.
+- `M[:, col_indices]` gathers the listed columns while keeping all rows.
+- `M[rows, cols]` pairs the two 1D index arrays element by element and returns a 1D array containing
+  `M[rows[0], cols[0]], M[rows[1], cols[1]], ...`. In deep RL (like DQN), this is the exact one-liner
+  that looks up the Q-value of the action actually taken for every transition in a mini-batch!
+
+Unlike basic slicing, fancy indexing **always returns a copy**, because the selected elements are no
+longer evenly spaced in memory.
+
+- **Command:** `numpy_course.py gather MODE`, where `MODE` is `rows`, `cols`, or `pairs`.
+- **Stdin:** two blocks separated by `---`:
+  - Block 1: a 2D `float64` matrix `M`.
+  - Block 2: for `rows` or `cols`, one line of space-separated integer indices; for `pairs`, two lines
+    of equal length — row indices on the first line, column indices on the second.
+- **Stdout:** the gathered array to 4 decimal places (2D for `rows`/`cols`, 1D on one line for
+  `pairs`).
+'''
+tests = [
+  { args = ["gather", "rows"], stdin = "10 20 30\n40 50 60\n70 80 90\n---\n2 0 2 -1\n", expect = "70.0000 80.0000 90.0000\n10.0000 20.0000 30.0000\n70.0000 80.0000 90.0000\n70.0000 80.0000 90.0000" },
+  { args = ["gather", "cols"], stdin = "1 2 3 4\n5 6 7 8\n---\n3 1 0 3\n", expect = "4.0000 2.0000 1.0000 4.0000\n8.0000 6.0000 5.0000 8.0000" },
+  { args = ["gather", "pairs"], stdin = "1 2 3\n4 5 6\n7 8 9\n---\n0 1 2 0\n2 1 0 -1\n", expect = "3.0000 5.0000 7.0000 3.0000" },
+  { args = ["gather", "pairs"], stdin = "0.25 -0.75\n1.5 0.5\n-2.0 3.25\n0.0 -1.25\n---\n0 1 2 3\n1 0 1 0\n", expect = "-0.7500 1.5000 3.2500 0.0000" },
+]
+
+[[stages]]
+name = "Boolean masks and conditional filtering"
+instructions = '''
+Comparing an array to a scalar (`a >= lo`) does not return a single `True` or `False` — it returns a
+**boolean array** (a mask) of the same shape. To combine two masks, use NumPy's elementwise bitwise
+operators `&` (and), `|` (or), and `~` (not), with parentheses around each comparison (Python's `and`
+/ `or` / `not` try to coerce the whole array to one truth value and raise `ValueError`).
+
+Boolean masks unlock three idioms you will use constantly:
+
+1. **Counting and testing:** `mask.sum()` counts `True` entries (since `True == 1`, `False == 0`),
+   while `np.any(mask)` and `np.all(mask)` test whether at least one or every entry matches.
+2. **Extracting:** `a[mask]` pulls out all matching elements as a 1D array in row-major order.
+3. **Masked assignment:** `out[~mask] = 0.0` overwrites every non-matching element in place, without
+   writing a loop. Remember to `.copy()` first if you need to keep the original array intact.
+
+- **Command:** `numpy_course.py mask LO HI`
+- **Stdin:** a 2D `float64` matrix.
+- **Behaviour:** build the mask selecting elements in the closed range `[LO, HI]` (`LO <= x <= HI`).
+- **Stdout:**
+  - Line 1: `count=<count> any=<true|false> all=<true|false>`
+  - Line 2: the matching elements in row-major order (4 decimal places), or `empty` if `count == 0`.
+  - Remaining lines: a matrix of the same shape where every element *outside* `[LO, HI]` has been
+    replaced by `0.0000`.
+'''
+tests = [
+  { args = ["mask", "-1", "3"], stdin = "-2.5 -1 0 2.5\n3 4.2 1.25 -1.1\n", expect = "count=5 any=true all=false\n-1.0000 0.0000 2.5000 3.0000 1.2500\n0.0000 -1.0000 0.0000 2.5000\n3.0000 0.0000 1.2500 0.0000" },
+  { args = ["mask", "0", "10"], stdin = "1 2\n3 4\n", expect = "count=4 any=true all=true\n1.0000 2.0000 3.0000 4.0000\n1.0000 2.0000\n3.0000 4.0000" },
+  { args = ["mask", "10", "20"], stdin = "-5 0 3\n4 9.9 -2\n", expect = "count=0 any=false all=false\nempty\n0.0000 0.0000 0.0000\n0.0000 0.0000 0.0000" },
+  { args = ["mask", "-0.5", "0.5"], stdin = "-0.5 0.5 -0.6\n0.0 0.6 0.25\n", expect = "count=4 any=true all=false\n-0.5000 0.5000 0.0000 0.2500\n-0.5000 0.5000 0.0000\n0.0000 0.0000 0.2500" },
+]
+
+[[stages]]
+name = "Vectorised arithmetic and ufuncs"
+instructions = '''
+**Vectorisation** means expressing math on whole arrays instead of writing Python `for` loops over
+individual numbers. Arithmetic operators (`+`, `-`, `*`, `/`, `**`) and **universal functions**
+(ufuncs like `np.exp`, `np.tanh`, `np.maximum`, `np.clip`) run element by element in compiled C over
+the contiguous memory buffer — typically 20x–100x faster than Python loops and far easier to read.
+
+Every neural network activation function is just a ufunc expression:
+
+- `relu`: `max(x, 0)` (note: `np.maximum` compares elementwise; `np.max` reduces to a scalar!)
+- `sigmoid`: `1 / (1 + exp(-x))`
+- `tanh`: hyperbolic tangent `tanh(x)`
+- `clip LO HI`: clamp every element into `[LO, HI]`
+- `poly C0 C1 C2`: evaluate the quadratic `C0 + C1 * x + C2 * x^2` elementwise
+
+- **Command:** `numpy_course.py ufunc OP [ARGS...]`
+- **Stdin:** a 2D `float64` matrix.
+- **Stdout:** the transformed matrix of the same shape, formatted to 4 decimal places.
+'''
+tests = [
+  { args = ["ufunc", "relu"], stdin = "-3.2 -0.00001 0 1.5\n4.25 -1 0.5 -0.25\n", expect = "0.0000 0.0000 0.0000 1.5000\n4.2500 0.0000 0.5000 0.0000" },
+  { args = ["ufunc", "sigmoid"], stdin = "-2 0 2\n-4 1.5 3\n", expect = "0.1192 0.5000 0.8808\n0.0180 0.8176 0.9526" },
+  { args = ["ufunc", "tanh"], stdin = "-1.5 0 0.5 2\n", expect = "-0.9051 0.0000 0.4621 0.9640" },
+  { args = ["ufunc", "clip", "-1.5", "2"], stdin = "-3 -1.5 0.25\n1.75 2 5.5\n", expect = "-1.5000 -1.5000 0.2500\n1.7500 2.0000 2.0000" },
+  { args = ["ufunc", "poly", "1.5", "-2", "0.5"], stdin = "-2 -1 0 1 3\n", expect = "7.5000 4.0000 1.5000 0.0000 0.0000" },
+]
+
+[[stages]]
+name = "Broadcasting rules"
+instructions = '''
+What happens when you add a 1D vector of shape `(3,)` to a 2D matrix of shape `(2, 3)`? NumPy does not
+fail and does not allocate a tiled copy of the vector — it **broadcasts** it virtually.
+
+Broadcasting follows two simple rules, comparing shapes **from right to left** (trailing axis first):
+
+1. If one array has fewer dimensions, pad its shape with `1`s on the **left** (so `(3,)` becomes
+   `(1, 3)`).
+2. Two dimensions are compatible if they are **equal** or if one of them is **`1`** (in which case the
+   size-1 axis stretches virtually to match the other).
+
+When you want to broadcast along a *column* instead of a row, or combine two 1D vectors into a 2D
+grid, insert a length-1 axis explicitly using `None` (or `np.newaxis`): `v[:, None]` has shape
+`(m, 1)` and `b[None, :]` has shape `(1, n)`. Combining `(m, 1)` with `(1, n)` broadcasts directly to
+`(m, n)`.
+
+- **Command:** `numpy_course.py broadcast OP`
+- **Stdin:** two blocks separated by `---`:
+  - `add-row`: matrix `A` `(m, n)` and 1D vector `v` `(n,)`. Compute `A + v` (add `v` to every row).
+  - `scale-col`: matrix `A` `(m, n)` and 1D vector `v` `(m,)`. Multiply row `i` of `A` by `v[i]`.
+  - `outer-diff`: 1D vector `a` `(m,)` and 1D vector `b` `(n,)`. Compute the `(m, n)` matrix whose
+    `(i, j)` entry is `a[i] - b[j]`.
+  - `grid-eval`: 1D vector `x` `(m,)` and 1D vector `y` `(n,)`. Evaluate `x[i]^2 + y[j]^2` on the
+    `(m, n)` grid.
+- **Stdout:** the resulting 2D matrix to 4 decimal places.
+'''
+tests = [
+  { args = ["broadcast", "add-row"], stdin = "1 2 3\n4 5 6\n---\n10 -1 0.5\n", expect = "11.0000 1.0000 3.5000\n14.0000 4.0000 6.5000" },
+  { args = ["broadcast", "scale-col"], stdin = "1 2 3\n4 5 6\n---\n2 -0.5\n", expect = "2.0000 4.0000 6.0000\n-2.0000 -2.5000 -3.0000" },
+  { args = ["broadcast", "outer-diff"], stdin = "1 4 6\n---\n0.5 2.5 5 7\n", expect = "0.5000 -1.5000 -4.0000 -6.0000\n3.5000 1.5000 -1.0000 -3.0000\n5.5000 3.5000 1.0000 -1.0000" },
+  { args = ["broadcast", "grid-eval"], stdin = "-2 0 1.5\n---\n-1 0.5 3\n", expect = "5.0000 4.2500 13.0000\n1.0000 0.2500 9.0000\n3.2500 2.5000 11.2500" },
+]
+
+[[stages]]
+name = "Reductions and the axis parameter"
+instructions = '''
+A **reduction** collapses one or more axes of an array into summary statistics: `sum`, `mean`, `std`,
+`min`, and `max`. The single most common source of confusion for NumPy beginners is the `axis`
+parameter, so remember this rule:
+
+> **`axis=k` is the axis that gets collapsed (disappears from the shape).**
+
+For a 2D matrix of shape `(rows, cols)`:
+
+- `axis=None` collapses **all** axes and returns a single scalar.
+- `axis=0` collapses the **rows** (axis 0), leaving shape `(cols,)` — one summary per column.
+- `axis=1` collapses the **columns** (axis 1), leaving shape `(rows,)` — one summary per row.
+
+Also note that `np.std` computes the **population** standard deviation by default (`ddof=0`, dividing
+by `N`, not `N - 1`), which is standard in machine learning and reinforcement learning.
+
+- **Command:** `numpy_course.py reduce OP AXIS`, where `OP` is one of `sum`, `mean`, `std`, `min`,
+  `max`, and `AXIS` is `all`, `0`, or `1`.
+- **Stdin:** a 2D `float64` matrix.
+- **Stdout:** a single number for `all`, or a 1D space-separated line for `0` or `1` (4 decimal
+  places).
+'''
+tests = [
+  { args = ["reduce", "sum", "all"], stdin = "1 2 3\n4 5 6\n", expect = "21.0000" },
+  { args = ["reduce", "mean", "0"], stdin = "1 4\n3 6\n5 14\n", expect = "3.0000 8.0000" },
+  { args = ["reduce", "max", "1"], stdin = "-3 2 0 1.5\n-5 -2 -1 -4\n", expect = "2.0000 -1.0000" },
+  { args = ["reduce", "std", "0"], stdin = "2 10\n4 10\n4 10\n6 10\n", expect = "1.4142 0.0000" },
+  { args = ["reduce", "min", "1"], stdin = "7 2 9\n-1 -4 3\n5 5 2\n", expect = "2.0000 -4.0000 2.0000" },
+]
+
+[[stages]]
+name = "Keepdims, normalization, softmax, and pairwise distances"
+instructions = '''
+Now combine **reductions** (stage 8) with **broadcasting** (stage 7). If you compute `X.mean(axis=1)`
+on a `(3, 4)` matrix, you get shape `(3,)`, which will **fail** to broadcast against `(3, 4)` because
+NumPy pads shapes on the left to `(1, 3)`! Passing `keepdims=True` solves this cleanly: the collapsed
+axis stays as length `1`, giving shape `(3, 1)`, which broadcasts back against `(3, 4)` automatically.
+
+This pattern drives four everyday ML and RL operations:
+
+- `zscore`: standardize each column (`axis=0`) via `(X - mean) / std` (using population `std`,
+  `ddof=0`). If a column is constant (`std == 0`), leave all entries in that column as `0.0000`
+  instead of dividing by zero (use a boolean mask!).
+- `minmax`: scale each column (`axis=0`) to `[0, 1]` via `(X - min) / (max - min)`. If a column is
+  constant (`max == min`), output `0.0000` for that column.
+- `softmax`: convert each row (`axis=1`) of raw logits into probabilities `exp(x_i) / sum(exp(x_j))`.
+  **Numerical stability matters:** computing `exp(1000)` overflows `float64` to `inf` and produces
+  `NaN`. Subtracting each row's maximum first (`x - max(x, axis=1, keepdims=True)`) leaves the
+  mathematical probabilities identical while guaranteeing every exponent is `<= 0`.
+- `pairwise-dist`: given point sets `X` of shape `(m, d)` and `Y` of shape `(n, d)`, reshape via
+  `None` to `(m, 1, d)` and `(1, n, d)`, subtract to get a `(m, n, d)` difference tensor, square,
+  sum over `axis=2`, and take `np.sqrt`. You get the entire `(m, n)` Euclidean distance matrix in one
+  vectorised expression!
+
+- **Command:** `numpy_course.py normalize MODE`, where `MODE` is `zscore`, `minmax`, `softmax`, or
+  `pairwise-dist`.
+- **Stdin:** one 2D matrix for `zscore`/`minmax`/`softmax`; two 2D matrices separated by `---` for
+  `pairwise-dist`.
+- **Stdout:** the resulting 2D matrix to 4 decimal places.
+'''
+tests = [
+  { args = ["normalize", "zscore"], stdin = "1 5 2\n3 5 4\n5 5 10\n", expect = "-1.2247 0.0000 -0.9806\n0.0000 0.0000 -0.3922\n1.2247 0.0000 1.3728" },
+  { args = ["normalize", "minmax"], stdin = "-2 7 10\n0 7 20\n6 7 30\n", expect = "0.0000 0.0000 0.0000\n0.2500 0.0000 0.5000\n1.0000 0.0000 1.0000" },
+  { args = ["normalize", "softmax"], stdin = "1 2 3\n1000 1001 1002\n0 0 0\n", expect = "0.0900 0.2447 0.6652\n0.0900 0.2447 0.6652\n0.3333 0.3333 0.3333" },
+  { args = ["normalize", "pairwise-dist"], stdin = "0 0\n3 4\n1 2\n---\n0 0\n3 0\n", expect = "0.0000 3.0000\n5.0000 4.0000\n2.2361 2.8284" },
+]
+
+[[stages]]
+name = "Reshaping, flattening, and transposing"
+instructions = '''
+Because a NumPy array is stored as one flat contiguous buffer in **row-major (C) order** (the last
+axis moves fastest), changing an array's shape or swapping its axes is mostly metadata manipulation:
+
+- `reshape(r, c)` reinterprets the same elements into a new shape without changing their order. You
+  may pass `-1` for one dimension and NumPy infers it from `size`.
+- `ravel()` (view when possible) or `flatten()` (always a copy) collapses any N-D array into 1D in
+  row-major order.
+- `.T` / `transpose()` swaps axes (`(R, C) -> (C, R)` for 2D).
+- For 3D batches of matrices `(B, R, C)`, `.T` would reverse *all* axes to `(C, R, B)`. To transpose
+  each matrix inside the batch while keeping axis 0 as the batch dimension, use `swapaxes(1, 2)` or
+  `transpose(0, 2, 1)`, yielding `(B, C, R)`.
+
+- **Command:** `numpy_course.py shape OP [ARGS...]`
+  - `reshape R C`: read all whitespace-separated numbers from stdin and reshape to `(R, C)` (one of
+    `R` or `C` may be `-1`).
+  - `transpose`: read a 2D matrix from stdin and transpose it.
+  - `flatten`: read a 2D matrix from stdin and flatten it to 1D.
+  - `swap B R C`: read `B * R * C` numbers from stdin, reshape to `(B, R, C)`, and swap the last two
+    axes to `(B, C, R)`.
+- **Stdout:**
+  - Line 1: `shape=<shape>` (e.g. `shape=2x3`, `shape=6`, `shape=2x3x2`).
+  - Remaining lines: the array values to 4 decimal places. For 3D `swap`, print each 2D slice separated
+    by a line containing `---`.
+'''
+tests = [
+  { args = ["shape", "reshape", "2", "-1"], stdin = "1 2 3 4 5 6\n", expect = "shape=2x3\n1.0000 2.0000 3.0000\n4.0000 5.0000 6.0000" },
+  { args = ["shape", "reshape", "-1", "3"], stdin = "1 2\n3 4\n5 6\n7 8 9\n", expect = "shape=3x3\n1.0000 2.0000 3.0000\n4.0000 5.0000 6.0000\n7.0000 8.0000 9.0000" },
+  { args = ["shape", "transpose"], stdin = "1 2 3\n4 5 6\n", expect = "shape=3x2\n1.0000 4.0000\n2.0000 5.0000\n3.0000 6.0000" },
+  { args = ["shape", "flatten"], stdin = "1 2 3\n4 5 6\n", expect = "shape=6\n1.0000 2.0000 3.0000 4.0000 5.0000 6.0000" },
+  { args = ["shape", "swap", "2", "2", "3"], stdin = "1 2 3 4 5 6 7 8 9 10 11 12\n", expect = "shape=2x3x2\n1.0000 4.0000\n2.0000 5.0000\n3.0000 6.0000\n---\n7.0000 10.0000\n8.0000 11.0000\n9.0000 12.0000" },
+]
+
+[[stages]]
+name = "Stacking, concatenating, and splitting"
+instructions = '''
+Just as you rarely build arrays by appending in a loop (repeated appends reallocate the whole buffer
+each time), you assemble larger matrices by joining prepared blocks in one call:
+
+- `np.vstack(blocks)` (same as `np.concatenate(blocks, axis=0)`) stacks matrices row-wise (matching
+  column count).
+- `np.hstack(blocks)` (same as `np.concatenate(blocks, axis=1)`) joins matrices column-wise (matching
+  row count). A classic application is prepending a column of `1.0`s (`np.ones((m, 1))`) to a feature
+  matrix `X` so a linear model's bias term becomes just another weight.
+- `np.array_split(arr, k)` splits an array into `k` sub-arrays even when `len(arr)` is not evenly
+  divisible by `k`: the first `N % k` chunks get one extra element, and if `k > N` the trailing chunks
+  are empty.
+
+- **Command:** `numpy_course.py combine OP [ARGS...]`
+  - `vstack`: stdin contains 2 or more 2D matrices separated by `---`. Print `shape=<r>x<c>` then the
+    stacked matrix.
+  - `hstack`: stdin contains 2 or more 2D matrices separated by `---`. Print `shape=<r>x<c>` then the
+    horizontally joined matrix.
+  - `add-bias`: stdin contains a 2D matrix `X` of shape `(m, d)`. Prepend a column of `1.0`s to get
+    shape `(m, d + 1)`. Print `shape=<m>x<d+1>` then the matrix.
+  - `split K`: stdin contains a 1D vector. Split it into `K` chunks with `np.array_split` and print
+    each chunk on its own line (`empty` for an empty chunk).
+'''
+tests = [
+  { args = ["combine", "vstack"], stdin = "1 2\n3 4\n---\n5 6\n---\n7 8\n", expect = "shape=4x2\n1.0000 2.0000\n3.0000 4.0000\n5.0000 6.0000\n7.0000 8.0000" },
+  { args = ["combine", "hstack"], stdin = "1 2\n3 4\n---\n5\n6\n---\n7 8\n9 10\n", expect = "shape=2x5\n1.0000 2.0000 5.0000 7.0000 8.0000\n3.0000 4.0000 6.0000 9.0000 10.0000" },
+  { args = ["combine", "add-bias"], stdin = "2 -1\n0 3.5\n-4 0.25\n", expect = "shape=3x3\n1.0000 2.0000 -1.0000\n1.0000 0.0000 3.5000\n1.0000 -4.0000 0.2500" },
+  { args = ["combine", "split", "3"], stdin = "1 2 3 4 5 6 7\n", expect = "1.0000 2.0000 3.0000\n4.0000 5.0000\n6.0000 7.0000" },
+  { args = ["combine", "split", "4"], stdin = "10 20\n", expect = "10.0000\n20.0000\nempty\nempty" },
+]
+
+[[stages]]
+name = "Sorting, argsort, argmax, and ranking"
+instructions = '''
+Often you don't want the largest value or sorted values — you want their **indices**. Which action has
+the highest Q-value? Which cluster centroid is nearest? How do you reorder every row of a table by one
+key column?
+
+- `np.argmax(M, axis=...)` returns the index of the maximum along the given axis, breaking ties by the
+  **lowest** index.
+- `np.argsort(v, kind="stable")` returns the permutation `order` of indices that would sort `v` in
+  ascending order, preserving the original relative order of equal keys (`kind="stable"`). Combine it
+  with fancy indexing (`M[order]`) to sort an entire matrix by one column!
+- For descending top-`K` indices with ties broken by smaller index first, negate the numeric array
+  before calling stable `argsort` (`-v`), then slice `[:K]`.
+- To compute the 0-based ascending **rank** of every element (where `ranks[i]` is the position where
+  `v[i]` lands when sorted, breaking ties by original index), scatter `0, 1, ..., n-1` back through
+  `order`: `ranks[order] = np.arange(len(v))`.
+
+- **Command:** `numpy_course.py order OP [ARGS...]`
+  - `argmax AXIS`: stdin is a 2D matrix, `AXIS` is `0` or `1`. Print the integer indices on one line.
+  - `sort-by COL`: stdin is a 2D matrix. Stable-sort its rows in ascending order of column `COL` and
+    print the sorted matrix (4 decimal places).
+  - `topk K`: stdin is a 1D vector. Print the integer indices of the `K` largest elements in
+    descending order of value (ties broken by smaller index first).
+  - `rank`: stdin is a 1D vector. Print the 0-based ascending integer rank of each element on one
+    line.
+'''
+tests = [
+  { args = ["order", "argmax", "1"], stdin = "1 5 5 2\n-4 -1 -1 -3\n9 2 3 4\n", expect = "1 1 0" },
+  { args = ["order", "argmax", "0"], stdin = "1 8 3\n5 8 1\n5 2 9\n", expect = "1 0 2" },
+  { args = ["order", "sort-by", "1"], stdin = "10 3 1\n20 1 2\n30 3 3\n40 2 4\n50 1 5\n", expect = "20.0000 1.0000 2.0000\n50.0000 1.0000 5.0000\n40.0000 2.0000 4.0000\n10.0000 3.0000 1.0000\n30.0000 3.0000 3.0000" },
+  { args = ["order", "topk", "4"], stdin = "2 9 5 9 1 5\n", expect = "1 3 2 5" },
+  { args = ["order", "rank"], stdin = "30 10 20 10 40\n", expect = "3 0 2 1 4" },
+]
+
+[[stages]]
+name = "Conditional selection with where and select"
+instructions = '''
+Piecewise formulas (`if condition: a else: b`) cannot use Python's `if` directly on arrays. NumPy
+gives you three vectorised tools for branching logic:
+
+- `np.where(cond, a, b)` evaluates a ternary choice elementwise — returning elements from `a` where
+  `cond` is `True` and from `b` where it is `False` (broadcasting all three arguments).
+- `np.select(condlist, choicelist, default=...)` generalizes `where` to multiple mutually ordered
+  `if / elif / else` branches.
+- `np.nonzero(arr)` (same as single-argument `np.where(arr)`) returns a tuple of 1D coordinate arrays
+  `(rows, cols)` giving every position where `arr` is non-zero, in row-major order.
+
+One famous piecewise formula you'll see again in the RL course (DQN) is the **Huber loss** with
+threshold `delta`:
+
+- `0.5 * d^2` when `|d| <= delta` (quadratic near zero, smooth gradient)
+- `delta * (|d| - 0.5 * delta)` when `|d| > delta` (linear for outliers, preventing exploding updates)
+
+- **Command:** `numpy_course.py select OP [ARGS...]`
+  - `leaky-relu ALPHA`: stdin is a 2D matrix. Output `x` where `x >= 0`, else `ALPHA * x`.
+  - `huber DELTA`: stdin is a 1D vector of errors `d`. Output the elementwise Huber loss on one line.
+  - `bucket T1 T2`: stdin is a 1D vector `x`. Classify each value into an integer: `-1` if `x < T1`,
+    `0` if `T1 <= x <= T2`, and `1` if `x > T2`. Print on one line.
+  - `nonzero`: stdin is a 2D matrix. Print `r c` (0-based integer coordinates) for every non-zero
+    entry in row-major order, one pair per line, or `none` if all entries are zero.
+'''
+tests = [
+  { args = ["select", "leaky-relu", "0.1"], stdin = "-4 -0.5 0\n2 -10 1.25\n", expect = "-0.4000 -0.0500 0.0000\n2.0000 -1.0000 1.2500" },
+  { args = ["select", "huber", "1.0"], stdin = "-2.5 -1 -0.5 0 0.5 1 3\n", expect = "2.0000 0.5000 0.1250 0.0000 0.1250 0.5000 2.5000" },
+  { args = ["select", "huber", "0.5"], stdin = "-1.2 -0.4 0.5 2.0\n", expect = "0.4750 0.0800 0.1250 0.8750" },
+  { args = ["select", "bucket", "-1", "2"], stdin = "-3 -1 0 2 2.5 -1.1\n", expect = "-1 0 0 0 1 -1" },
+  { args = ["select", "nonzero"], stdin = "0 2 0\n-1 0 3.5\n0 0 0\n", expect = "0 1\n1 0\n1 2" },
+  { args = ["select", "nonzero"], stdin = "0 0\n0 0\n", expect = "none" },
+]
+
+[[stages]]
+name = "Dot products, matrix multiplication, and affine layers"
+instructions = '''
+In NumPy, `*` is always **elementwise** multiplication, never matrix multiplication. For linear
+algebra products, use `@` (`np.matmul`) or `np.dot`:
+
+- For two 1D vectors `a` and `b`, `a @ b` (or `np.dot(a, b)`) computes the scalar dot product
+  `sum(a_i * b_i)`.
+- For 2D matrices `A` of shape `(m, k)` and `B` of shape `(k, n)`, `A @ B` contracts the inner
+  dimension `k` and produces shape `(m, n)`, delegating directly to an optimised BLAS routine.
+- A neural network's fully connected layer stores inputs as a batch matrix `X` of shape `(n, d_in)`,
+  weights `W` of shape `(d_out, d_in)`, and bias `b` of shape `(d_out,)`. Computing the whole batch at
+  once is one clean line: `X @ W.T + b` (matrix multiply plus row broadcasting!).
+- A batch of **quadratic forms** `x_i^T A x_i` for every row `x_i` of `X` `(n, d)` and matrix `A`
+  `(d, d)` does *not* need a loop over `n`, nor should you compute the full `(n, n)` matrix
+  `X @ A @ X.T` only to throw away everything off the diagonal. Instead compute `((X @ A) * X).sum(axis=1)`
+  (or use `np.einsum`).
+
+- **Command:** `numpy_course.py matmul OP`
+- **Stdin:** blocks separated by `---`:
+  - `dot`: two 1D vectors `a` and `b`. Print the scalar dot product.
+  - `mm`: two 2D matrices `A` and `B`. Print `shape=<m>x<n>` then `A @ B`.
+  - `affine`: `X` `(n, d_in)`, `W` `(d_out, d_in)`, and 1D `b` `(d_out,)`. Print `X @ W.T + b`.
+  - `quad`: square matrix `A` `(d, d)` and batch matrix `X` `(n, d)`. Print `x_i^T A x_i` for each row
+    `i` on one line.
+'''
+tests = [
+  { args = ["matmul", "dot"], stdin = "1 -2 3 4\n---\n0.5 2 -1 0.25\n", expect = "-5.5000" },
+  { args = ["matmul", "mm"], stdin = "1 2 3\n4 5 6\n---\n7 8\n9 10\n11 12\n", expect = "shape=2x2\n58.0000 64.0000\n139.0000 154.0000" },
+  { args = ["matmul", "affine"], stdin = "1 0 -1\n2 1 3\n-1 2 0\n---\n0.5 -1 2\n1 0.5 -0.5\n---\n0.25 -0.75\n", expect = "-1.2500 0.7500\n6.2500 0.2500\n-2.2500 -0.7500" },
+  { args = ["matmul", "quad"], stdin = "2 1 0\n0 3 -1\n1 0 4\n---\n1 0 0\n1 2 -1\n-2 1 0.5\n", expect = "2.0000 21.0000 8.5000" },
+]
+
+[[stages]]
+name = "Norms, cosine similarity, and linear systems"
+instructions = '''
+The `np.linalg` submodule wraps LAPACK for core linear algebra:
+
+- **Norms (`np.linalg.norm`):** with no arguments on a matrix, it computes the Frobenius norm
+  `sqrt(sum(X^2))`. Pass `axis=1` for each row's L2 norm, or `ord=1, axis=0` for each column's L1
+  norm (`sum(|x|)`).
+- **Cosine similarity:** the cosine of the angle between vectors `u` and `v` is
+  `(u · v) / (||u||_2 ||v||_2)`. For two sets of row vectors `A` `(m, d)` and `B` `(n, d)`, divide each
+  row by its L2 norm (`keepdims=True`) and multiply `A_unit @ B_unit.T` to get the full `(m, n)`
+  similarity matrix at once.
+- **Solving linear systems (`np.linalg.solve`):** to solve `A x = b` for a square invertible matrix
+  `A`, call `np.linalg.solve(A, b)` — **never** `np.linalg.inv(A) @ b`. Solving via LU factorization
+  is both faster and significantly more numerically accurate than explicitly inverting `A`. You can
+  also inspect the determinant with `np.linalg.det(A)`.
+
+- **Command:** `numpy_course.py linalg OP`
+  - `norms`: stdin is a 2D matrix `X`. Print 3 lines:
+    1. Frobenius norm of `X`
+    2. L2 norm of each row (1 line)
+    3. L1 norm of each column (1 line)
+  - `cosine`: stdin is `A` `(m, d)` and `B` `(n, d)` separated by `---` (all rows are non-zero). Print
+    the `(m, n)` cosine similarity matrix.
+  - `solve`: stdin is square invertible `A` `(n, n)` and 1D vector `b` `(n,)` separated by `---`.
+    Print `det=<det(A)>` on line 1, and the solution vector `x` on line 2.
+'''
+tests = [
+  { args = ["linalg", "norms"], stdin = "3 -4 0\n0 12 -5\n", expect = "13.9284\n5.0000 13.0000\n3.0000 16.0000 5.0000" },
+  { args = ["linalg", "cosine"], stdin = "1 0\n1 1\n0 -2\n---\n2 0\n0 3\n-1 -1\n", expect = "1.0000 0.0000 -0.7071\n0.7071 0.7071 -1.0000\n0.0000 -1.0000 0.7071" },
+  { args = ["linalg", "solve"], stdin = "2 1 -1\n-3 -1 2\n-2 1 2\n---\n8 -11 -3\n", expect = "det=-1.0000\n2.0000 3.0000 -1.0000" },
+  { args = ["linalg", "solve"], stdin = "4 1 0 0\n1 3 1 0\n0 1 2 1\n0 0 1 5\n---\n5 6 7 11\n", expect = "det=79.0000\n1.0127 0.9494 2.1392 1.7722" },
+]
+
+[[stages]]
+name = "Ordinary least squares regression"
+instructions = '''
+Real data almost always has more observations than parameters (`m > p`), so `A w = y` has no exact
+solution. Instead we minimize the sum of squared residuals `||A w - y||_2^2`.
+
+Mathematically, the solution satisfies the normal equations `A^T A w = A^T y`, but forming `A^T A`
+explicitly squares the matrix's condition number and loses half your floating-point digits on
+ill-conditioned data. Use **`np.linalg.lstsq(A, y, rcond=None)`**, which solves the problem via SVD
+directly.
+
+To fit an affine model `y ≈ b + w_1 x_1 + ... + w_d x_d`:
+
+1. Split the input table into feature matrix `X` (all columns except the last) and target vector `y`
+   (the last column).
+2. Prepend a column of `1.0`s to `X` (stage 11's `add-bias`) to form the design matrix `A`.
+3. Solve for `weights = [b, w_1, ..., w_d]` with `np.linalg.lstsq(A, y, rcond=None)`.
+4. Compute predictions `y_hat = A @ weights`, mean squared error `MSE = mean((y - y_hat)^2)`, and
+   coefficient of determination `R^2 = 1 - sum((y - y_hat)^2) / sum((y - mean(y))^2)`.
+
+- **Command:** `numpy_course.py lstsq`
+- **Stdin:** a 2D table of rows `x1 x2 ... xd y` (`m > d + 1`).
+- **Stdout:**
+  - Line 1: `weights=<b w1 ... wd>` (4 decimal places)
+  - Line 2: `mse=<mse> r2=<r2>` (4 decimal places)
+'''
+tests = [
+  { args = ["lstsq"], stdin = "0 3\n1 5\n2 7\n3 9\n4 11\n", expect = "weights=3.0000 2.0000\nmse=0.0000 r2=1.0000" },
+  { args = ["lstsq"], stdin = "1 2.1\n2 3.9\n3 6.2\n4 7.8\n5 10.3\n", expect = "weights=-0.0300 2.0300\nmse=0.0326 r2=0.9961" },
+  { args = ["lstsq"], stdin = "1 0 4.2\n0 1 1.8\n1 1 5.1\n2 1 8.0\n1 2 5.9\n2 2 9.1\n", expect = "weights=0.9955 3.1341 0.8841\nmse=0.0075 r2=0.9987" },
+]
+
+[[stages]]
+name = "Seeded randomness with default_rng"
+instructions = '''
+Reproducible experiments need explicit, isolated random number generators. Older NumPy code called
+`np.random.seed(42)`, which mutates hidden global state — any library call that draws a random number
+silently shifts your entire sequence. Modern NumPy replaces that with **`np.random.default_rng(SEED)`**,
+which returns an independent `Generator` backed by the fast, statistically strong **PCG64** bit
+generator.
+
+Five `Generator` methods cover almost all scientific computing, ML, and RL needs:
+
+- `rng.uniform(lo, hi, size=n)`: `n` continuous floats uniformly distributed in `[lo, hi)`.
+- `rng.normal(mean, std, size=n)`: `n` Gaussian samples with the given mean and standard deviation.
+- `rng.integers(lo, hi, size=n)`: `n` random integers in the half-open range `[lo, hi)`.
+- `rng.permutation(n)`: a random permutation of `0, 1, ..., n - 1` (used to shuffle mini-batches each
+  epoch).
+- `rng.choice(n, size=k, replace=False)`: `k` distinct indices sampled without replacement (used to
+  pick initial centroids or draw a batch from a replay buffer).
+
+- **Command:** `numpy_course.py rng MODE SEED ...`
+  - `uniform SEED N LO HI` -> print `N` floats to 4 decimal places on one line.
+  - `normal SEED N MEAN STD` -> print `N` floats to 4 decimal places on one line.
+  - `integers SEED N LO HI` -> print `N` integers on one line.
+  - `shuffle SEED N` -> print `N` integers on one line.
+  - `sample SEED N K` -> print `K` integers on one line.
+'''
+tests = [
+  { args = ["rng", "uniform", "42", "5", "-2", "5"], expect = "3.4177 1.0721 4.0102 2.8816 -1.3408" },
+  { args = ["rng", "normal", "7", "5", "1.0", "2.0"], expect = "1.0025 1.5975 0.4517 -0.7812 0.0907" },
+  { args = ["rng", "integers", "123", "8", "-5", "10"], expect = "-5 5 3 -5 8 -2 -2 -3" },
+  { args = ["rng", "shuffle", "99", "8"], expect = "0 3 4 7 2 6 5 1" },
+  { args = ["rng", "sample", "2024", "12", "5"], expect = "1 3 0 2 6" },
+]
+
+[[stages]]
+name = "Sliding windows, cumulative sums, and 1D convolution"
+instructions = '''
+Time series, digital filters, and smoothed reinforcement-learning reward curves all rely on operations
+across adjacent samples — without writing explicit Python loops:
+
+- **`np.cumsum(v)`** computes the running prefix sums `[v[0], v[0]+v[1], ...]`.
+- **`np.lib.stride_tricks.sliding_window_view(v, w)`** creates a zero-copy 2D view of shape
+  `(N - w + 1, w)` where row `i` is the window `v[i : i + w]`. Because it is a pure stride view, it
+  allocates no extra memory for the data, and you can run **any** reduction across `axis=1` — moving
+  average (`.mean(axis=1)`), rolling max (`.max(axis=1)`), rolling std, and more!
+- **`np.convolve(x, k, mode="valid")`** computes the discrete 1D convolution where signal `x` and
+  kernel `k` fully overlap (length `len(x) - len(k) + 1`). Remember that mathematical convolution flips
+  the kernel `k` before sliding it across `x`, which `np.convolve` does automatically.
+
+- **Command:** `numpy_course.py sliding OP [ARG]`
+  - `cumsum`: stdin is a 1D vector. Print its cumulative sums on one line.
+  - `sma W`: stdin is a 1D vector. Print the valid simple moving average of window size `W` on one
+    line.
+  - `rolling-max W`: stdin is a 1D vector. Print the valid sliding-window maximum of width `W` on one
+    line.
+  - `conv`: stdin has two lines — signal `x` on line 1, kernel `k` on line 2 (`len(x) >= len(k)`).
+    Print the valid 1D convolution on one line.
+'''
+tests = [
+  { args = ["sliding", "cumsum"], stdin = "1.5 -0.5 2 0 -3.25 4\n", expect = "1.5000 1.0000 3.0000 3.0000 -0.2500 3.7500" },
+  { args = ["sliding", "sma", "3"], stdin = "1 2 4 8 10 13\n", expect = "2.3333 4.6667 7.3333 10.3333" },
+  { args = ["sliding", "rolling-max", "3"], stdin = "-2 5 1 -4 -1 -3 2\n", expect = "5.0000 5.0000 1.0000 -1.0000 2.0000" },
+  { args = ["sliding", "conv"], stdin = "1 2 3 4 5\n1 0 -2\n", expect = "1.0000 0.0000 -1.0000" },
+]
+
+[[stages]]
+name = "Mini-batch gradient descent for linear regression"
+instructions = '''
+Closed-form `lstsq` (stage 16) is exact, but it does not scale to millions of examples or non-linear
+models like neural networks. **Mini-batch stochastic gradient descent (SGD)** solves both: it updates
+parameters iteratively using small random slices of the dataset, using the exact same vectorised
+primitives (`@`, `.T`, broadcasting, reductions, fancy indexing, and `default_rng().permutation`) that
+power deep learning and the `challenges/rl` course.
+
+For a linear model `y_hat = X @ w + b` with mean squared error `L = mean((y_hat - y)^2)`, the exact
+gradients on a mini-batch `(X_b, y_b)` of size `m` are:
+
+```
+err = X_b @ w + b - y_b
+dw  = (2 / m) * (X_b.T @ err)
+db  = (2 / m) * sum(err)
+w   = w - lr * dw
+b   = b - lr * db
+```
+
+Training protocol:
+
+1. Split the stdin table into `X` (shape `(N, d)`) and `y` (last column, shape `(N,)`).
+2. Initialise `w = np.zeros(d, dtype=np.float64)` and `b = 0.0`. Create **one** generator
+   `rng = np.random.default_rng(SEED)` before the epoch loop.
+3. For each of `EPOCHS` epochs:
+   - Shuffle sample indices with `perm = rng.permutation(N)`.
+   - Step through `perm` in contiguous chunks of size `BATCH_SIZE` (`perm[0:B]`, `perm[B:2B]`, ...,
+     with the final chunk smaller if `N` is not divisible by `BATCH_SIZE`).
+   - Gather `X[idx]` and `y[idx]`, compute `dw` and `db` using the chunk's actual size `m`, and update
+     `w` and `b`.
+4. After the final epoch, compute the full-dataset MSE `mean((X @ w + b - y)^2)`.
+
+- **Command:** `numpy_course.py linreg LR EPOCHS BATCH_SIZE SEED`
+- **Stdin:** rows `x1 ... xd y`.
+- **Stdout:**
+  - Line 1: `weights=<w0 w1 ...> bias=<b>`
+  - Line 2: `loss=<final_mse>`
+'''
+tests = [
+  { args = ["linreg", "0.05", "200", "10", "0"], stdin = "0 2\n1 5\n2 8\n3 11\n4 14\n", expect = "weights=3.0007 bias=1.9980\nloss=0.0000" },
+  { args = ["linreg", "0.02", "80", "3", "42"], stdin = "1 0 4.2\n0 1 1.8\n1 1 5.1\n2 1 8.0\n1 2 5.9\n2 2 9.1\n0 0 1.0\n", expect = "weights=3.0595 0.9515 bias=1.0301\nloss=0.0101" },
+  { args = ["linreg", "0.03", "150", "4", "7"], stdin = "1 -1 0 3.5\n0 2 1 1.0\n-1 0 2 2.5\n2 1 -1 5.0\n1 1 1 4.0\n-2 -1 1 -1.5\n0 -1 2 5.5\n2 0 0 5.0\n", expect = "weights=2.2715 -0.5884 1.4824 bias=1.2418\nloss=0.4983" },
+]
+
+[[stages]]
+name = "Capstone: Vectorised K-Means clustering"
+instructions = '''
+For the capstone, combine everything you have learned into **Lloyd's K-Means algorithm** — an
+unsupervised clustering algorithm that partitions `N` points in `d` dimensions into `K` clusters by
+minimizing the total squared distance (**inertia**) from each point to its assigned centroid.
+
+Write the distance calculations, assignments, centroid updates, and inertia purely with NumPy array
+operations (no Python loops over points or dimensions!):
+
+1. Read the 2D data matrix `X` of shape `(N, d)` from stdin.
+2. Create `rng = np.random.default_rng(SEED)`, choose `K` distinct starting indices with
+   `rng.choice(N, size=K, replace=False)`, and initialise `centroids = X[idx].copy()`.
+3. Run up to `MAX_ITERS` iterations (`step = 1, 2, ..., MAX_ITERS`):
+   - Compute the `(N, K)` matrix of **squared** Euclidean distances between every point in `X` and
+     every centroid using 3D broadcasting (`X[:, None, :] - centroids[None, :, :]`) and `.sum(axis=2)`.
+   - Assign each point to its nearest centroid via `new_labels = dist_sq.argmin(axis=1)` (ties broken
+     by smallest centroid index).
+   - Record `iters = step`. If `step > 1` and `np.array_equal(new_labels, labels)`, stop early — the
+     assignments have converged!
+   - Set `labels = new_labels`. For each cluster `c` in `0..K-1`, if any point is assigned to `c`
+     (`np.any(labels == c)`), update `centroids[c]` to `X[labels == c].mean(axis=0)`; otherwise leave
+     `centroids[c]` unchanged.
+4. After the loop finishes, compute the final `labels` from the final `centroids` (`argmin(axis=1)`)
+   and compute total inertia `((X - centroids[labels]) ** 2).sum()` using fancy indexing to match each
+   point with its assigned centroid.
+
+- **Command:** `numpy_course.py kmeans K MAX_ITERS SEED`
+- **Stdin:** 2D matrix `X` (one point per line).
+- **Stdout:**
+  - Line 1: `iters=<iters> inertia=<inertia>`
+  - Line 2: `labels=<l0 l1 ...>` (integer cluster indices)
+  - Next `K` lines: centroid `0` through `K - 1`, each formatted to 4 decimal places.
+
+Once this passes, you have mastered the complete NumPy toolkit — arrays, slicing, fancy indexing,
+masks, broadcasting, reductions, reshaping, linear algebra, seeded randomness, and vectorised
+optimisation. You are ready to jump straight into **`challenges/rl`** to build multi-layer
+perceptrons, backpropagation, DQN, and PPO from scratch!
+'''
+tests = [
+  { args = ["kmeans", "2", "20", "42"], stdin = "0 0\n0.5 0.2\n-0.3 0.4\n0.2 -0.2\n10 10\n10.4 9.8\n9.6 10.2\n10.0 10.4\n", expect = "iters=2 inertia=1.0600\nlabels=0 0 0 0 1 1 1 1\n0.1000 0.1000\n10.0000 10.1000" },
+  { args = ["kmeans", "3", "30", "13"], stdin = "0 0 0\n0.4 0.2 -0.2\n-0.2 0.4 0.2\n5 0 0\n5.4 -0.2 0.2\n4.8 0.2 -0.2\n0 5 5\n0.2 4.8 5.4\n-0.2 5.2 4.6\n", expect = "iters=4 inertia=1.1733\nlabels=2 2 2 0 0 0 1 1 1\n5.0667 0.0000 0.0000\n0.0000 5.0000 5.0000\n0.0667 0.2000 0.0000" },
+  { args = ["kmeans", "3", "1", "13"], stdin = "0 0 0\n0.4 0.2 -0.2\n-0.2 0.4 0.2\n5 0 0\n5.4 -0.2 0.2\n4.8 0.2 -0.2\n0 5 5\n0.2 4.8 5.4\n-0.2 5.2 4.6\n", expect = "iters=1 inertia=119.4460\nlabels=2 2 2 0 0 2 1 1 1\n2.8000 2.3000 2.8000\n2.5000 2.5000 2.5000\n0.9600 1.2000 0.8800" },
+]
