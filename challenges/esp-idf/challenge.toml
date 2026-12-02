@@ -1,0 +1,833 @@
+title = "ESP-IDF from scratch"
+reference = "python reference/main.py"
+
+[[stages]]
+name = "Windows toolchain, targets, and idf.py workflow"
+instructions = '''
+You already know Arduino and Linux, so we skip blinking-LED basics and jump straight into how
+**Espressif's ESP-IDF** actually works. Unlike Arduino's hidden preprocessor and single `.ino` sketch,
+ESP-IDF is a real CMake + Ninja + Python build system paired with FreeRTOS and explicit hardware
+driver handles.
+
+This course targets **both** of your boards and highlights where they differ:
+
+| Feature | Waveshare ESP32-C6-DEV-KIT-N8 (`esp32c6`) | Seeed XIAO ESP32-S3 (`esp32s3`) |
+|---|---|---|
+| CPU architecture | Single-core RISC-V (`riscv32`, 160 MHz) | Dual-core Xtensa LX7 (`xtensa`, 240 MHz) |
+| Flash / PSRAM | 8 MB flash, 0 MB PSRAM | 8 MB flash, 8 MB Octal PSRAM |
+| USB console | CH343 UART bridge **or** native USB Serial/JTAG | Native USB Serial/JTAG (GPIO19/20) |
+| Onboard LED | Addressable WS2812 RGB on **GPIO8** | Active-low orange LED on **GPIO21** |
+| BOOT button | **GPIO9** (active-low, strapping) | **GPIO0** (active-low, strapping) |
+
+Every ESP-IDF API returns an **`esp_err_t`** status code (`0` = `ESP_OK`, `-1` = `ESP_FAIL`,
+`0x101` = `ESP_ERR_NO_MEM`, `0x102` = `ESP_ERR_INVALID_ARG`, `0x103` = `ESP_ERR_INVALID_STATE`,
+`0x104` = `ESP_ERR_INVALID_SIZE`, `0x105` = `ESP_ERR_NOT_FOUND`, `0x106` = `ESP_ERR_NOT_SUPPORTED`,
+`0x107` = `ESP_ERR_TIMEOUT`). Wrapping calls in `ESP_ERROR_CHECK(err)` prints the exact file, line,
+and error name and halts on failure rather than silently continuing.
+
+Your program (`espidf`, written in C or Python — Tutor checks stdin/stdout only) gains one subcommand
+per stage. For this stage, implement `plan`:
+
+- **Command 1:** `espidf plan TARGET PORT MODE`
+  - Supported `TARGET` values: `esp32c6` and `esp32s3`. For any other target, print
+    `ERR unsupported target <TARGET>`.
+  - Line 1 prints the board profile:
+    - `esp32c6`: `target=esp32c6 arch=riscv32 cores=1 flash_mb=8 psram_mb=0 console=uart_or_usb_serial_jtag led=GPIO8(WS2812) boot=GPIO9`
+    - `esp32s3`: `target=esp32s3 arch=xtensa cores=2 flash_mb=8 psram_mb=8 console=usb_serial_jtag led=GPIO21(active_low) boot=GPIO0`
+  - Remaining lines print the numbered `idf.py` steps for `MODE`:
+    - `bootstrap`: `1. idf.py set-target <TARGET>`, `2. idf.py build`, `3. idf.py -p <PORT> flash monitor`
+    - `flash`: `1. idf.py build`, `2. idf.py -p <PORT> flash monitor`
+    - `switch`: `1. idf.py fullclean`, `2. idf.py set-target <TARGET>`, `3. idf.py build`
+- **Command 2:** `espidf plan err CODE [CODE...]`
+  - Parse each `CODE` (decimal or `0x` hex) and print `<CODE>=<MACRO>` (using the 9 canonical codes
+    above, or `ESP_ERR_UNKNOWN` if unrecognized).
+
+### On your board (Windows)
+1. Install the **ESP-IDF Tools Installer for Windows** (ESP-IDF v5.x) from Espressif (`dl.espressif.com/dl/esp-idf/`).
+2. Open the **ESP-IDF PowerShell** shortcut (or run `& "$env:IDF_PATH\export.ps1"` in PowerShell) so
+   `idf.py`, `riscv32-esp-elf-gcc`, and `xtensa-esp-elf-gcc` are on `PATH`.
+3. Copy the stock example (`cp -r "$env:IDF_PATH\examples\get-started\hello_world" .\hello_world; cd hello_world`).
+4. Find the COM port in Device Manager (or `mode`), then run:
+   - Waveshare C6: `idf.py set-target esp32c6; idf.py build; idf.py -p COM5 flash monitor`
+   - Seeed XIAO S3: `idf.py fullclean; idf.py set-target esp32s3; idf.py build; idf.py -p COM7 flash monitor`
+5. Expect serial output like `Hello world! This is esp32c6 chip with 1 CPU core(s)...` (or `esp32s3
+   chip with 2 CPU core(s)...`). Press `Ctrl+]` to exit `idf.py monitor`.
+'''
+tests = [
+  { args = ["plan", "esp32c6", "COM5", "bootstrap"], expect = "target=esp32c6 arch=riscv32 cores=1 flash_mb=8 psram_mb=0 console=uart_or_usb_serial_jtag led=GPIO8(WS2812) boot=GPIO9\n1. idf.py set-target esp32c6\n2. idf.py build\n3. idf.py -p COM5 flash monitor" },
+  { args = ["plan", "esp32s3", "COM7", "flash"], expect = "target=esp32s3 arch=xtensa cores=2 flash_mb=8 psram_mb=8 console=usb_serial_jtag led=GPIO21(active_low) boot=GPIO0\n1. idf.py build\n2. idf.py -p COM7 flash monitor" },
+  { args = ["plan", "esp32s3", "COM7", "switch"], expect = "target=esp32s3 arch=xtensa cores=2 flash_mb=8 psram_mb=8 console=usb_serial_jtag led=GPIO21(active_low) boot=GPIO0\n1. idf.py fullclean\n2. idf.py set-target esp32s3\n3. idf.py build" },
+  { args = ["plan", "esp8266", "COM3", "bootstrap"], expect = "ERR unsupported target esp8266" },
+  { args = ["plan", "err", "0", "-1", "0x102", "0x105", "0x107", "0x999"], expect = "0=ESP_OK\n-1=ESP_FAIL\n0x102=ESP_ERR_INVALID_ARG\n0x105=ESP_ERR_NOT_FOUND\n0x107=ESP_ERR_TIMEOUT\n0x999=ESP_ERR_UNKNOWN" },
+]
+
+[[stages]]
+name = "Project layout, CMake components, and idf_component_register"
+instructions = '''
+An ESP-IDF project is a tree of **components** assembled by CMake:
+
+```text
+my_app/
+├── CMakeLists.txt                  # include($ENV{IDF_PATH}/tools/cmake/project.cmake) BEFORE project(my_app)
+├── main/
+│   ├── CMakeLists.txt              # idf_component_register(SRCS ... INCLUDE_DIRS ... REQUIRES ... PRIV_REQUIRES ...)
+│   ├── idf_component.yml           # optional IDF Component Registry dependencies (e.g. espressif/led_strip)
+│   └── app_main.c
+└── components/
+    └── sensor/
+        ├── CMakeLists.txt
+        └── ...
+```
+
+Inside each component's `CMakeLists.txt`, `idf_component_register(...)` declares its source files
+(`SRCS`), public headers (`INCLUDE_DIRS`), public dependencies (`REQUIRES` — needed by your public
+headers and propagated transitively to callers), and private dependencies (`PRIV_REQUIRES` — only used
+inside your `.c` files). Keeping implementation dependencies in `PRIV_REQUIRES` avoids header bloat
+and speeds up rebuilds.
+
+Build a static project/component validator (`espidf cmake`) that reads virtual project files from
+stdin (blocks separated by `---`, each starting with `FILE <path>`) and checks:
+
+1. Root `CMakeLists.txt` exists, includes `$ENV{IDF_PATH}/tools/cmake/project.cmake`, declares
+   `project(<name>)`, and places the `include(...)` **before** `project(...)`.
+2. `main/CMakeLists.txt` exists. Every component (`main` and `components/<name>`) calls
+   `idf_component_register(...)` with at least one entry in `SRCS` or `INCLUDE_DIRS`, and never lists
+   the same dependency in both `REQUIRES` and `PRIV_REQUIRES`.
+3. Every listed dependency is either a built-in ESP-IDF component (`driver`, `esp_driver_gpio`,
+   `esp_driver_i2c`, `esp_driver_spi`, `esp_timer`, `esp_wifi`, `esp_event`, `esp_netif`,
+   `esp_http_server`, `esp_http_client`, `nvs_flash`, `freertos`, `log`), another local component in
+   `components/<name>`, or declared under `dependencies:` in that component's `idf_component.yml`
+   (matching either `namespace/pkg` or short `pkg`). A component cannot depend on itself.
+4. Local component dependencies form a DAG (no cycles).
+
+- **Command:** `espidf cmake`
+- **Stdout:**
+  - If any error is found, print deduplicated, lexicographically sorted `ERR <reason>` lines using the
+    exact messages:
+    - `missing root CMakeLists.txt`
+    - `root CMakeLists.txt missing project.cmake include`
+    - `root CMakeLists.txt missing project(<name>)`
+    - `project() must appear after project.cmake include`
+    - `missing main/CMakeLists.txt`
+    - `component <name> missing idf_component_register`
+    - `component <name> has neither SRCS nor INCLUDE_DIRS`
+    - `component <name> lists <dep> in both REQUIRES and PRIV_REQUIRES`
+    - `component <name> cannot depend on itself`
+    - `component <name> unknown dependency <dep>`
+    - `cyclic component dependency detected`
+  - If valid, print `OK project=<name>`, followed by one line per local component in **topological
+    build order** (dependencies before dependents, alphabetical tie-break):
+    `component <name> srcs=<count> req=<sorted,csv|none> priv=<sorted,csv|none>`.
+
+### On your board
+In a real ESP-IDF project, create `components/board_pins/CMakeLists.txt` with `idf_component_register`
+and add the official WS2812 driver for your Waveshare C6 LED with
+`idf.py add-dependency "espressif/led_strip^3.0.0"`. Run `idf.py build` and inspect the managed
+component downloaded into `managed_components/`.
+'''
+tests = [
+  { args = ["cmake"], stdin = "FILE CMakeLists.txt\ncmake_minimum_required(VERSION 3.16)\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(weather_node)\n---\nFILE main/CMakeLists.txt\nidf_component_register(\n    SRCS \"app_main.c\"\n    INCLUDE_DIRS \".\"\n    REQUIRES sensor\n    PRIV_REQUIRES nvs_flash esp_http_server led_strip\n)\n---\nFILE main/idf_component.yml\ndependencies:\n  espressif/led_strip: \"^3.0.0\"\n---\nFILE components/sensor/CMakeLists.txt\nidf_component_register(\n    SRCS \"sht3x.c\" \"crc8.c\"\n    INCLUDE_DIRS \"include\"\n    REQUIRES esp_driver_i2c\n    PRIV_REQUIRES log\n)\n", expect = "OK project=weather_node\ncomponent sensor srcs=2 req=esp_driver_i2c priv=log\ncomponent main srcs=1 req=sensor priv=esp_http_server,led_strip,nvs_flash" },
+  { args = ["cmake"], stdin = "FILE CMakeLists.txt\ncmake_minimum_required(VERSION 3.16)\nproject(bad_order)\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\n---\nFILE main/CMakeLists.txt\nidf_component_register(\n    SRCS \"main.c\"\n    REQUIRES log missing_lib\n    PRIV_REQUIRES log\n)\n", expect = "ERR component main lists log in both REQUIRES and PRIV_REQUIRES\nERR component main unknown dependency missing_lib\nERR project() must appear after project.cmake include" },
+  { args = ["cmake"], stdin = "FILE CMakeLists.txt\ncmake_minimum_required(VERSION 3.16)\ninclude($ENV{IDF_PATH}/tools/cmake/project.cmake)\nproject(cyclic_demo)\n---\nFILE main/CMakeLists.txt\nidf_component_register(SRCS \"main.c\" REQUIRES alpha)\n---\nFILE components/alpha/CMakeLists.txt\nidf_component_register(SRCS \"a.c\" REQUIRES beta)\n---\nFILE components/beta/CMakeLists.txt\nidf_component_register(SRCS \"b.c\" REQUIRES alpha)\n", expect = "ERR cyclic component dependency detected" },
+]
+
+[[stages]]
+name = "menuconfig, sdkconfig, and target-specific sdkconfig.defaults"
+instructions = '''
+ESP-IDF borrows Linux's **Kconfig** system to configure every driver, FreeRTOS tick rate, flash size,
+PSRAM mode, and console backend. Running `idf.py menuconfig` generates a massive `sdkconfig` file
+(and `build/config/sdkconfig.h` with `#define CONFIG_...` macros).
+
+**Never commit `sdkconfig` to git.** Instead, commit tiny human-maintained defaults files:
+
+- `sdkconfig.defaults` — shared across all targets (e.g. `CONFIG_FREERTOS_HZ=1000`).
+- `sdkconfig.defaults.esp32c6` — Waveshare C6 overrides (single-core, no PSRAM).
+- `sdkconfig.defaults.esp32s3` — Seeed XIAO S3 overrides (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`,
+  `CONFIG_SPIRAM=y`, `CONFIG_SPIRAM_MODE_OCT=y`).
+
+In Kconfig syntax, `CONFIG_FOO=y` enables a bool, `# CONFIG_FOO is not set` explicitly sets it to `n`
+(disabling an earlier `=y`), and ordinary `# ...` lines are comments. Later files and later lines win.
+
+- **Command:** `espidf sdkconfig TARGET` (`esp32c6` or `esp32s3`)
+- **Stdin:** three blocks separated by `---`:
+  1. `sdkconfig.defaults` (base)
+  2. `sdkconfig.defaults.<TARGET>` (target overrides; may be empty)
+  3. Queried `CONFIG_*` symbol names, one per line
+- **Stdout:**
+  - For each queried symbol in order: `<SYMBOL>=<value>` (or `unset` if never assigned).
+  - Then print any target/range warnings that trigger, in this order:
+    1. If `CONFIG_FREERTOS_HZ` is set and outside `100..1000`: `WARN CONFIG_FREERTOS_HZ=<val> out of range 100..1000`
+    2. If `TARGET == esp32c6` and `CONFIG_SPIRAM == y`: `WARN CONFIG_SPIRAM unsupported on esp32c6`
+    3. If `TARGET == esp32s3` and `CONFIG_FREERTOS_UNICORE == y`: `WARN CONFIG_FREERTOS_UNICORE disables second core on esp32s3`
+
+### On your board
+Create `sdkconfig.defaults` with `CONFIG_FREERTOS_HZ=1000` and `sdkconfig.defaults.esp32s3` with
+`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y` (required so XIAO ESP32-S3 prints logs over its USB-C port).
+Delete any old `sdkconfig`, run `idf.py set-target esp32s3`, and verify the symbols in `sdkconfig`.
+'''
+tests = [
+  { args = ["sdkconfig", "esp32s3"], stdin = "# Common defaults\nCONFIG_FREERTOS_HZ=1000\nCONFIG_LOG_DEFAULT_LEVEL_INFO=y\nCONFIG_ESP_CONSOLE_UART_DEFAULT=y\n# CONFIG_SPIRAM is not set\n---\n# Seeed XIAO ESP32-S3 overrides\n# CONFIG_ESP_CONSOLE_UART_DEFAULT is not set\nCONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y\nCONFIG_SPIRAM=y\nCONFIG_SPIRAM_MODE_OCT=y\n---\nCONFIG_FREERTOS_HZ\nCONFIG_ESP_CONSOLE_UART_DEFAULT\nCONFIG_ESP_CONSOLE_USB_SERIAL_JTAG\nCONFIG_SPIRAM\nCONFIG_NOT_DEFINED\n", expect = "CONFIG_FREERTOS_HZ=1000\nCONFIG_ESP_CONSOLE_UART_DEFAULT=n\nCONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y\nCONFIG_SPIRAM=y\nCONFIG_NOT_DEFINED=unset" },
+  { args = ["sdkconfig", "esp32c6"], stdin = "CONFIG_FREERTOS_HZ=1000\nCONFIG_SPIRAM=y\n---\nCONFIG_FREERTOS_UNICORE=y\n---\nCONFIG_FREERTOS_HZ\nCONFIG_FREERTOS_UNICORE\nCONFIG_SPIRAM\n", expect = "CONFIG_FREERTOS_HZ=1000\nCONFIG_FREERTOS_UNICORE=y\nCONFIG_SPIRAM=y\nWARN CONFIG_SPIRAM unsupported on esp32c6" },
+  { args = ["sdkconfig", "esp32s3"], stdin = "CONFIG_FREERTOS_HZ=2000\nCONFIG_FREERTOS_UNICORE=y\n---\n---\nCONFIG_FREERTOS_HZ\nCONFIG_FREERTOS_UNICORE\n", expect = "CONFIG_FREERTOS_HZ=2000\nCONFIG_FREERTOS_UNICORE=y\nWARN CONFIG_FREERTOS_HZ=2000 out of range 100..1000\nWARN CONFIG_FREERTOS_UNICORE disables second core on esp32s3" },
+]
+
+[[stages]]
+name = "Structured logging with ESP_LOG, levels, and tags"
+instructions = '''
+In Arduino you scatter `Serial.println()` calls everywhere. In ESP-IDF you use the **logging library**
+(`esp_log.h`): `ESP_LOGE`, `ESP_LOGW`, `ESP_LOGI`, `ESP_LOGD`, and `ESP_LOGV`, each taking a module
+`TAG` string (e.g. `static const char *TAG = "sensor";`).
+
+ESP-IDF filters logs in **two layers**:
+
+1. **Compile-time ceiling (`CONFIG_LOG_MAXIMUM_LEVEL`):** any call more verbose than `MAX_LEVEL` is
+   compiled out completely (zero flash, zero CPU). Levels from lowest to highest verbosity are:
+   `NONE=0`, `ERROR=1` (`E`), `WARN=2` (`W`), `INFO=3` (`I`), `DEBUG=4` (`D`), `VERBOSE=5` (`V`).
+2. **Runtime per-tag level (`esp_log_level_set(tag, level)`):** starts at `MAX_LEVEL` for wildcard
+   `"*"`. Calling `SET * <LEVEL>` changes the global default **and** clears previous per-tag overrides
+   (matching ESP-IDF's `esp_log_level_set("*", level)` behaviour). A log at `level` for `tag` is
+   emitted only if `level <= min(runtime_level(tag), MAX_LEVEL)`.
+
+Emitted lines follow ESP-IDF's exact wire format: `<CHAR> (<TS_MS>) <TAG>: <MESSAGE>`.
+
+- **Command:** `espidf log MAX_LEVEL`
+- **Stdin:** commands one per line:
+  - `SET <TAG_OR_*> <LEVEL>`
+  - `LOG <TS_MS> <LEVEL> <TAG> <MESSAGE...>`
+- **Stdout:** every emitted log line in order, followed by `summary emitted=<n> dropped=<m>`.
+
+### On your board
+In `app_main()`, call `esp_log_level_set("*", ESP_LOG_INFO)` and `esp_log_level_set("sensor",
+ESP_LOG_DEBUG)`. Run `idf.py monitor` and observe color-coded `E`/`W`/`I`/`D` lines with millisecond
+timestamps since boot.
+'''
+tests = [
+  { args = ["log", "DEBUG"], stdin = "SET * INFO\nLOG 100 INFO boot esp32c6 starting\nLOG 120 DEBUG sensor raw=0x6666\nSET sensor DEBUG\nLOG 150 DEBUG sensor raw=0x6666\nLOG 180 VERBOSE sensor bit-level trace\nLOG 200 WARN wifi rssi low\nSET * ERROR\nLOG 250 INFO sensor still alive\nLOG 300 ERROR sensor bus timeout\n", expect = "I (100) boot: esp32c6 starting\nD (150) sensor: raw=0x6666\nW (200) wifi: rssi low\nE (300) sensor: bus timeout\nsummary emitted=4 dropped=3" },
+  { args = ["log", "INFO"], stdin = "SET sensor VERBOSE\nLOG 10 INFO sensor ready\nLOG 20 DEBUG sensor stripped at compile time\nLOG 30 ERROR sensor crc failed\n", expect = "I (10) sensor: ready\nE (30) sensor: crc failed\nsummary emitted=2 dropped=1" },
+  { args = ["log", "NONE"], stdin = "LOG 1 ERROR boot silent\nLOG 2 INFO main silent\n", expect = "summary emitted=0 dropped=2" },
+]
+
+[[stages]]
+name = "GPIO driver configuration, bitmasks, and board pin rules"
+instructions = '''
+ESP-IDF configures GPIO pins atomically by filling a `gpio_config_t` struct and calling
+`gpio_config(&io_conf)`. Instead of passing one pin number at a time, `pin_bit_mask` is a **64-bit
+bitmask** built with `1ULL << pin` — using 32-bit `1 << 43` on an ESP32-S3 is undefined behaviour!
+
+You also have to respect each chip's **reserved flash/PSRAM pins** and **strapping pins** (sampled at
+reset to select boot mode or voltage):
+
+- **`esp32c6` (Waveshare ESP32-C6-DEV-KIT-N8):**
+  - Valid GPIO range: `0..30`.
+  - Reserved for internal SPI flash (never touch!): `24..30`.
+  - Strapping pins (safe after boot if not pulled against boot state): `{4, 5, 8, 9, 15}` (note:
+    onboard WS2812 is GPIO8 and BOOT button is GPIO9!).
+- **`esp32s3` (Seeed XIAO ESP32-S3):**
+  - Valid GPIO range: `0..48`.
+  - Reserved for Octal Flash / Octal PSRAM (never touch!): `26..37`.
+  - Strapping pins: `{0, 3, 45, 46}` (BOOT button is GPIO0; user LED is active-low GPIO21; header
+    D0–D10 map to GPIO1–6, 43, 44, 7, 8, 9).
+
+- **Command:** `espidf gpio TARGET` (`esp32c6` or `esp32s3`)
+- **Stdin:** pin config lines `PIN MODE PULL INTR` (e.g. `21 OUTPUT NONE DISABLE`).
+- **Stdout:**
+  - For each line:
+    - If `PIN < 0` or `PIN > max_pin`: `ERR pin=<PIN> reason=out_of_range`
+    - Else if `PIN` is reserved: `ERR pin=<PIN> reason=reserved`
+    - Else: `OK pin=<PIN> mask=0x<hex> flags=<MODE>,<PULL>,<INTR>` (lowercase minimal hex for
+      `1ULL << PIN`), plus ` [strapping]` appended if `PIN` is a strapping pin.
+  - Final line: `combined_mask=0x<hex>` (bitwise OR of all valid pins' masks, or `0x0` if none).
+
+### On your board
+- **Seeed XIAO ESP32-S3:** configure `GPIO_NUM_21` as `GPIO_MODE_OUTPUT` via `gpio_config()`. Because
+  the orange LED is **active-low**, `gpio_set_level(GPIO_NUM_21, 0)` turns it ON and `1` turns it OFF.
+- **Waveshare ESP32-C6-DEV-KIT-N8:** GPIO8 is a WS2812 RGB LED (use `led_strip_set_pixel` +
+  `led_strip_refresh` from Stage 2's `espressif/led_strip` component), while any non-strapping header
+  pin (e.g. GPIO6/GPIO7) works with plain `gpio_set_level()`.
+'''
+tests = [
+  { args = ["gpio", "esp32c6"], stdin = "8 OUTPUT NONE DISABLE\n9 INPUT UP NEGEDGE\n6 INPUT_OUTPUT_OD UP DISABLE\n25 OUTPUT NONE DISABLE\n31 INPUT NONE DISABLE\n", expect = "OK pin=8 mask=0x100 flags=OUTPUT,NONE,DISABLE [strapping]\nOK pin=9 mask=0x200 flags=INPUT,UP,NEGEDGE [strapping]\nOK pin=6 mask=0x40 flags=INPUT_OUTPUT_OD,UP,DISABLE\nERR pin=25 reason=reserved\nERR pin=31 reason=out_of_range\ncombined_mask=0x340" },
+  { args = ["gpio", "esp32s3"], stdin = "21 OUTPUT NONE DISABLE\n0 INPUT UP NEGEDGE\n43 OUTPUT NONE DISABLE\n35 INPUT NONE DISABLE\n5 INPUT_OUTPUT_OD UP DISABLE\n", expect = "OK pin=21 mask=0x200000 flags=OUTPUT,NONE,DISABLE\nOK pin=0 mask=0x1 flags=INPUT,UP,NEGEDGE [strapping]\nOK pin=43 mask=0x80000000000 flags=OUTPUT,NONE,DISABLE\nERR pin=35 reason=reserved\nOK pin=5 mask=0x20 flags=INPUT_OUTPUT_OD,UP,DISABLE\ncombined_mask=0x80000200021" },
+  { args = ["gpio", "esp32c6"], stdin = "24 OUTPUT NONE DISABLE\n30 INPUT NONE DISABLE\n", expect = "ERR pin=24 reason=reserved\nERR pin=30 reason=reserved\ncombined_mask=0x0" },
+]
+
+[[stages]]
+name = "FreeRTOS tasks, priorities, stack sizing, and core affinity"
+instructions = '''
+In ESP-IDF, `app_main()` itself is just a FreeRTOS task (priority 1, pinned to Core 0). Three ESP-IDF
+FreeRTOS details catch almost every newcomer:
+
+1. **Stack size is in BYTES** in ESP-IDF (`xTaskCreate(..., 4096, ...)` allocates 4096 bytes), unlike
+   upstream FreeRTOS which counts 32-bit words!
+2. **Preemptive fixed-priority scheduling + Task Watchdog (`TWDT`):** higher priority numbers preempt
+   lower ones, and `IDLE` runs at priority `0`. If a task loops forever without blocking (e.g. missing
+   `vTaskDelay()`), `IDLE` never runs and ESP-IDF's Task Watchdog triggers a panic after 5 seconds!
+3. **Core affinity differs between your two boards:** `esp32s3` has **2 cores** (Core 0 runs Wi-Fi/BLE
+   stacks; Core 1 is ideal for app tasks via `xTaskCreatePinnedToCore(..., 1)`), while `esp32c6` has
+   only **1 core** (`Core 0` only — pinning to Core 1 is invalid; use `tskNO_AFFINITY` for portable code).
+
+Build a discrete-tick SMP FreeRTOS scheduler simulator (`espidf rtos TARGET TICKS`):
+
+- **Stdin:** task lines `NAME PRIO CORE WORK_TICKS PERIOD_TICKS`, where `CORE` is `0`, `1`, or `any`.
+  - If any task pins to a core `>= num_cores` (e.g. `1` on `esp32c6`), print
+    `ERR task <NAME> invalid core <CORE> for <TARGET>` and stop.
+- **Simulation** over ticks `t = 0 .. TICKS - 1`:
+  - At the start of tick `t`, for each task:
+    - If `PERIOD_TICKS == 0` (continuous busy loop): if remaining work is `0`, set it to `WORK_TICKS`.
+    - Else if `t % PERIOD_TICKS == 0`: if remaining work is `> 0`, increment `missed` (deadline overrun;
+      do not add more work); else set remaining work to `WORK_TICKS`.
+  - Assign Core 0 (then Core 1 on `esp32s3`): pick the highest-priority task with `remaining > 0`,
+    not already picked by another core this tick, whose core affinity allows this core (ties broken by
+    input declaration order). Decrement its remaining work and increment its `ran` count; if no task is
+    eligible, the core runs `IDLE`.
+- **Stdout:**
+  - `core0: <t0> <t1> ...` (and `core1: ...` on `esp32s3`)
+  - For each task in declaration order: `task <NAME> ran=<ran> missed=<missed>`
+  - `twdt=<triggered|ok>`: `triggered` if `TICKS >= 10` and any core had `0` `IDLE` ticks, else `ok`.
+
+### On your board
+Create two tasks with `xTaskCreatePinnedToCore(..., tskNO_AFFINITY)` that log every 500 ms using
+`vTaskDelay(pdMS_TO_TICKS(500))`. On XIAO ESP32-S3, log `xPortGetCoreID()` to see Core 0 vs Core 1 in
+action; temporarily remove `vTaskDelay` to see `task_wdt: Task watchdog got triggered` in `idf.py monitor`.
+'''
+tests = [
+  { args = ["rtos", "esp32c6", "10"], stdin = "sensor 5 0 2 5\nlogger 2 any 2 5\n", expect = "core0: sensor sensor logger logger IDLE sensor sensor logger logger IDLE\ntask sensor ran=4 missed=0\ntask logger ran=4 missed=0\ntwdt=ok" },
+  { args = ["rtos", "esp32s3", "8"], stdin = "wifi 5 0 2 4\nsensor 4 1 3 4\nblink 1 any 1 4\n", expect = "core0: wifi wifi blink IDLE wifi wifi blink IDLE\ncore1: sensor sensor sensor IDLE sensor sensor sensor IDLE\ntask wifi ran=4 missed=0\ntask sensor ran=6 missed=0\ntask blink ran=2 missed=0\ntwdt=ok" },
+  { args = ["rtos", "esp32c6", "10"], stdin = "hog 5 0 10 0\nlow 1 0 1 2\n", expect = "core0: hog hog hog hog hog hog hog hog hog hog\ntask hog ran=10 missed=0\ntask low ran=0 missed=4\ntwdt=triggered" },
+  { args = ["rtos", "esp32c6", "6"], stdin = "bad 3 1 2 4\n", expect = "ERR task bad invalid core 1 for esp32c6" },
+]
+
+[[stages]]
+name = "FreeRTOS queues, mailboxes, and priority-inheritance mutexes"
+instructions = '''
+Never pass data between tasks through unprotected global variables. FreeRTOS provides three core
+synchronization primitives:
+
+- **Queues (`xQueueCreate`):** fixed-capacity FIFO ring buffers that copy items by value
+  (`xQueueSend`, `xQueueReceive`, `xQueuePeek`). A length-1 queue also supports `xQueueOverwrite`,
+  turning it into a "latest value" mailbox.
+- **Binary/counting semaphores (`xSemaphoreGive` / `xSemaphoreTake`):** lightweight signalling between
+  an ISR or producer and a waiting task (no ownership).
+- **Mutexes (`xSemaphoreCreateMutex`):** guard a shared resource (like an I2C bus or NVS handle).
+  Unlike binary semaphores, a mutex has an **owner** (only the owner may unlock it) and implements
+  **priority inheritance**: if a high-priority task blocks waiting for a mutex held by a low-priority
+  task, the owner temporarily inherits the waiter's priority so a medium-priority task cannot starve it
+  (preventing priority inversion).
+
+Implement both modes under `espidf sync`:
+
+- **Mode 1:** `espidf sync queue CAPACITY` — integer FIFO queue of capacity `CAPACITY`. Stdin commands:
+  - `SEND <val>` -> `OK` if space available, else `FULL`
+  - `OVERWRITE <val>` -> if `CAPACITY != 1`, print `ERR`; else replace/insert `<val>` and print `OK`
+  - `RECV` -> pop oldest and print `VAL <v>`, or `EMPTY`
+  - `PEEK` -> inspect oldest without popping (`VAL <v>` or `EMPTY`)
+  - `STAT` -> `waiting=<len> free=<CAPACITY - len>`
+- **Mode 2:** `espidf sync mutex` — single mutex with priority inheritance. Stdin commands:
+  - `TASK <name> <prio>` -> register task with base & effective priority `<prio>` (no output)
+  - `LOCK <name>` -> if free, acquire and print `OK`; else append `<name>` to waiters, boost owner's
+    `eff_prio` to `max(owner_eff_prio, waiter_eff_prio)`, and print
+    `BLOCKED owner=<owner> eff_prio=<owner_eff_prio>`
+  - `UNLOCK <name>` -> if `<name>` is not the current owner, print `ERR not_owner`; else restore
+    `<name>`'s `eff_prio` to its base priority. If waiters exist, hand ownership to the highest-priority
+    waiter (FIFO on ties), set the new owner's `eff_prio` to `max(base_prio[new], max(eff_prio of
+    remaining waiters))`, and print `GRANTED <next> eff_prio=<eff_prio>`; otherwise print `UNLOCKED`.
+
+### On your board
+Connect a producer task and a consumer task with `xQueueCreate(8, sizeof(int32_t))` and pass counter
+ticks across tasks. Verify with `ESP_LOGI` that items arrive in exact FIFO order without globals.
+'''
+tests = [
+  { args = ["sync", "queue", "2"], stdin = "SEND 10\nSEND 20\nSEND 30\nSTAT\nPEEK\nRECV\nRECV\nRECV\nOVERWRITE 99\n", expect = "OK\nOK\nFULL\nwaiting=2 free=0\nVAL 10\nVAL 10\nVAL 20\nEMPTY\nERR" },
+  { args = ["sync", "queue", "1"], stdin = "SEND 5\nOVERWRITE 42\nOVERWRITE 77\nSTAT\nRECV\n", expect = "OK\nOK\nOK\nwaiting=1 free=0\nVAL 77" },
+  { args = ["sync", "mutex"], stdin = "TASK low 1\nTASK med 3\nTASK high 5\nLOCK low\nLOCK med\nLOCK high\nUNLOCK med\nUNLOCK low\nUNLOCK high\nUNLOCK med\n", expect = "OK\nBLOCKED owner=low eff_prio=3\nBLOCKED owner=low eff_prio=5\nERR not_owner\nGRANTED high eff_prio=5\nGRANTED med eff_prio=3\nUNLOCKED" },
+]
+
+[[stages]]
+name = "Timers: esp_timer microseconds vs FreeRTOS ticks"
+instructions = '''
+ESP-IDF gives you **two** distinct timer APIs, and choosing the wrong one causes subtle timing bugs:
+
+1. **FreeRTOS software timers (`xTimerCreate`) & `vTaskDelay(pdMS_TO_TICKS(ms))`:**
+   - Quantized to the RTOS tick rate `CONFIG_FREERTOS_HZ` (`100 Hz` = 10 ms ticks by default; `1000 Hz`
+     = 1 ms ticks).
+   - `pdMS_TO_TICKS(ms)` uses integer floor division `(ms * HZ) // 1000`. At `100 Hz`,
+     `pdMS_TO_TICKS(5)` evaluates to **`0` ticks** — turning a 5 ms delay into a busy-wait that trips
+     the Task Watchdog!
+2. **`esp_timer` (`esp_timer_create`, `esp_timer_start_once`, `esp_timer_start_periodic`):**
+   - Hardware-backed **microsecond** resolution (`int64_t esp_timer_get_time()`), unaffected by
+     `CONFIG_FREERTOS_HZ`.
+   - Callbacks run inside a single high-priority `esp_timer` task, so callbacks must stay short and
+     never block.
+
+Implement both sub-modes of `espidf timer`:
+
+- **`espidf timer ticks HZ`:** stdin has one non-negative millisecond duration `ms` per line. Compute
+  `ticks = (ms * HZ) // 1000` and `actual_ms = ticks * 1000.0 / HZ`. Print:
+  `ms=<ms> ticks=<ticks> actual_ms=<actual_ms:.4f> warn=<zero_ticks|ok>` (`zero_ticks` when `ms > 0`
+  and `ticks == 0`).
+- **`espidf timer schedule END_US`:** simulate microsecond `esp_timer` callbacks up to `END_US`
+  (inclusive). Stdin lines:
+  - `ONCE <name> <start_us> <delay_us>` — fires once at `start_us + delay_us`.
+  - `PERIODIC <name> <start_us> <period_us>` — fires at `start_us + k * period_us` (`k = 1, 2, ...`).
+  - `STOP <name> <stop_us>` — stops `<name>` at `stop_us` (firings at `t <= stop_us` still fire;
+    `t > stop_us` are cancelled).
+  - Print all fired events sorted by timestamp ascending (ties broken by timer registration order):
+    `t=<ts_us> fire <name>`.
+
+### On your board
+Start a periodic `esp_timer` at `500000` µs (0.5 s) that toggles GPIO21 on XIAO ESP32-S3 (or logs
+`esp_timer_get_time()` on Waveshare C6), and compare `pdMS_TO_TICKS(5)` at `CONFIG_FREERTOS_HZ=100`
+vs `1000`.
+'''
+tests = [
+  { args = ["timer", "ticks", "100"], stdin = "0\n5\n10\n25\n1000\n", expect = "ms=0 ticks=0 actual_ms=0.0000 warn=ok\nms=5 ticks=0 actual_ms=0.0000 warn=zero_ticks\nms=10 ticks=1 actual_ms=10.0000 warn=ok\nms=25 ticks=2 actual_ms=20.0000 warn=ok\nms=1000 ticks=100 actual_ms=1000.0000 warn=ok" },
+  { args = ["timer", "ticks", "1000"], stdin = "1\n5\n15\n", expect = "ms=1 ticks=1 actual_ms=1.0000 warn=ok\nms=5 ticks=5 actual_ms=5.0000 warn=ok\nms=15 ticks=15 actual_ms=15.0000 warn=ok" },
+  { args = ["timer", "schedule", "1000"], stdin = "PERIODIC fast 0 250\nONCE boot 0 500\nPERIODIC slow 100 400\nSTOP fast 600\n", expect = "t=250 fire fast\nt=500 fire fast\nt=500 fire boot\nt=500 fire slow\nt=900 fire slow" },
+]
+
+[[stages]]
+name = "GPIO interrupts, IRAM_ATTR, and ISR-safe deferred processing"
+instructions = '''
+Interrupts are the fastest way to crash an ESP32 if you carry over Arduino habits. Four strict
+ESP-IDF rules apply inside every GPIO ISR:
+
+1. Call `gpio_install_isr_service(0)` once, then attach per-pin callbacks with `gpio_isr_handler_add`.
+2. Mark the handler **`IRAM_ATTR`** when using `ESP_INTR_FLAG_IRAM`, because flash cache is disabled
+   during NVS/OTA writes — executing a flash-resident ISR during a flash write triggers a cache panic!
+3. **Never** call `ESP_LOG*`, `printf`, `malloc`, `vTaskDelay`, or regular `xQueueSend` inside an ISR.
+   Use only **`...FromISR`** APIs like `xQueueSendFromISR(q, &evt, &woken)` (non-blocking: if the
+   queue is full, drop the event and move on!) followed by `if (woken) portYIELD_FROM_ISR();`.
+4. Do real work — including **mechanical button debouncing** using `esp_timer_get_time()` deltas — in
+   a normal FreeRTOS task draining the queue.
+
+Simulate the ISR -> Queue -> Deferred-Task pipeline (`espidf isr QUEUE_CAP DEBOUNCE_US`):
+
+- **Stdin:** interleaved ISR edge arrivals and task drain steps:
+  - `EDGE <ts_us> <pin> <level>`: ISR runs. If queue length `< QUEUE_CAP`, push `(ts_us, pin, level)`;
+    otherwise increment `dropped` (never block!).
+  - `DRAIN <max_items>`: deferred task pops up to `max_items` queued events in FIFO order. For each
+    event, if `<pin>` has no prior accepted event or `ts_us - last_accepted[pin] >= DEBOUNCE_US`,
+    record `last_accepted[pin] = ts_us`, increment `accepted`, and print
+    `ACCEPT ts=<ts_us> pin=<pin> level=<level>`; otherwise increment `bounced`.
+- **Stdout:** all `ACCEPT ...` lines in order, followed by
+  `summary accepted=<a> bounced=<b> dropped=<d> pending=<remaining_in_queue>`.
+
+### On your board
+Attach a `GPIO_INTR_NEGEDGE` `IRAM_ATTR` handler to the BOOT button (**GPIO9** on Waveshare C6,
+**GPIO0** on XIAO S3) with internal pull-up enabled. Push `{pin, esp_timer_get_time()}` via
+`xQueueSendFromISR`, drain in a task with a 50 ms (`50000` µs) debounce window, and log clean button
+presses in `idf.py monitor`.
+'''
+tests = [
+  { args = ["isr", "3", "50000"], stdin = "EDGE 100000 9 0\nEDGE 110000 9 0\nEDGE 160000 9 0\nEDGE 170000 9 0\nDRAIN 2\nEDGE 220000 9 0\nDRAIN 10\n", expect = "ACCEPT ts=100000 pin=9 level=0\nACCEPT ts=160000 pin=9 level=0\nACCEPT ts=220000 pin=9 level=0\nsummary accepted=3 bounced=1 dropped=1 pending=0" },
+  { args = ["isr", "4", "20000"], stdin = "EDGE 1000 0 0\nEDGE 5000 9 0\nEDGE 15000 0 0\nEDGE 25000 9 0\nDRAIN 4\n", expect = "ACCEPT ts=1000 pin=0 level=0\nACCEPT ts=5000 pin=9 level=0\nACCEPT ts=25000 pin=9 level=0\nsummary accepted=3 bounced=1 dropped=0 pending=0" },
+  { args = ["isr", "2", "10000"], stdin = "EDGE 1000 0 0\nEDGE 20000 0 0\nDRAIN 1\n", expect = "ACCEPT ts=1000 pin=0 level=0\nsummary accepted=1 bounced=0 dropped=0 pending=1" },
+]
+
+[[stages]]
+name = "I2C master driver (v5.x handle API) and sensor register frames"
+instructions = '''
+ESP-IDF v5.x replaced the legacy `driver/i2c.h` command-link API with **`driver/i2c_master.h`**:
+
+1. Create a bus handle once with `i2c_new_master_bus(&bus_cfg, &bus_handle)` (`I2C_NUM_0`, SDA/SCL
+   pins, internal pull-up flag).
+2. Attach each slave device with `i2c_master_bus_add_device(bus_handle, &dev_cfg, &dev_handle)` using
+   its **unshifted 7-bit address** (valid general-use range `0x08..0x77`; the driver shifts `addr << 1`
+   and sets bit 0 to `0` for write / `1` for read automatically).
+3. Perform atomic transactions with `i2c_master_transmit`, `i2c_master_receive`, or repeated-START
+   `i2c_master_transmit_receive` — and probe devices with `i2c_master_probe`.
+
+**Board pins:** XIAO ESP32-S3 routes I2C by convention on **D4=GPIO5 (SDA) / D5=GPIO6 (SCL)**;
+Waveshare ESP32-C6-DEV-KIT-N8 can route `I2C_NUM_0` to any non-strapping pair such as **GPIO6 (SDA) /
+GPIO7 (SCL)**. Always prefer external 4.7 kΩ pull-ups over internal weak pull-ups for >100 kHz.
+
+Real I2C sensors (like Sensirion **SHT3x / SHT4x** temperature & humidity sensors) return 6 bytes:
+`[T_MSB, T_LSB, T_CRC, RH_MSB, RH_LSB, RH_CRC]`. Each 2-byte word is protected by **CRC-8**
+(polynomial `0x31`, initial value `0xFF`, MSB-first, no final XOR):
+
+- `temp_c = -45.0 + 175.0 * raw_t / 65535.0`
+- `rh_pct = clamp(100.0 * raw_rh / 65535.0, 0.0, 100.0)`
+
+Implement three sub-modes of `espidf i2c`:
+
+- **`espidf i2c probe`:** stdin lists whitespace-separated hex/decimal 7-bit addresses that ACKed.
+  Deduplicate and sort ascending. For each address, if in `0x08..0x77` print `FOUND 0x<xx>`, else
+  print `SKIP 0x<xx>`. Finally print `total=<count_of_found>`.
+- **`espidf i2c decode-sht`:** each stdin line has 6 hex bytes. Verify both CRC-8 bytes; if either
+  fails print `CRC_ERR`, else print `temp=<temp_c:.2f>C rh=<rh_pct:.2f>%`.
+- **`espidf i2c frame-write`:** each stdin line is `ADDR BYTE0 [BYTE1 ...]`. If `ADDR` is outside
+  `0x08..0x77`, print `ERR invalid_addr`; otherwise print the wire-level write frame:
+  `START <addr_w:02x> <bytes:02x...> STOP` where `addr_w = (ADDR << 1) | 0`.
+
+### On your board
+Write a 20-line I2C scanner using `i2c_new_master_bus` + `i2c_master_probe` for `0x08..0x77` on XIAO
+S3 (GPIO5/6) or Waveshare C6 (GPIO6/7). Even with no sensor attached it verifies bus init cleanly; with
+an SHT3x (`0x44`) or BME280 (`0x76`) wired, it prints `I (...) i2c_scan: found device at 0x44`.
+'''
+tests = [
+  { args = ["i2c", "probe"], stdin = "0x76 0x03 0x44 0x44 0x78 0x3c\n", expect = "SKIP 0x03\nFOUND 0x3c\nFOUND 0x44\nFOUND 0x76\nSKIP 0x78\ntotal=3" },
+  { args = ["i2c", "decode-sht"], stdin = "66 66 93 80 00 a2\n5e b8 0d 99 99 be\n66 66 92 80 00 a2\n5e b8 0d 99 99 bf\n40 00 08 cc cc a5\n", expect = "temp=25.00C rh=50.00%\ntemp=19.75C rh=60.00%\nCRC_ERR\nCRC_ERR\ntemp=-1.25C rh=80.00%" },
+  { args = ["i2c", "frame-write"], stdin = "0x44 0x24 0x00\n0x76 0xf4 0x27\n0x02 0x00\n", expect = "START 88 24 00 STOP\nSTART ec f4 27 STOP\nERR invalid_addr" },
+]
+
+[[stages]]
+name = "SPI master driver, clock modes, and full-duplex framing"
+instructions = '''
+ESP-IDF's **`driver/spi_master.h`** separates the physical bus (`spi_bus_initialize(SPI2_HOST,
+&buscfg, SPI_DMA_CH_AUTO)`) from individual chip-selected devices (`spi_bus_add_device(SPI2_HOST,
+&devcfg, &spi)`). Buffers sent over DMA must live in DMA-capable internal RAM (`DMA_ATTR` or
+`heap_caps_malloc(..., MALLOC_CAP_DMA)` — not PSRAM on XIAO S3 unless configured!).
+
+- **Board pins:** XIAO ESP32-S3 header exposes **D8=GPIO7 (SCK), D9=GPIO8 (MISO), D10=GPIO9 (MOSI)**
+  plus any free pin for CS (e.g. D3=GPIO4). Waveshare ESP32-C6-DEV-KIT-N8 has one GP SPI host
+  (`SPI2_HOST`), routable via the GPIO matrix (e.g. GPIO18/19/20/21).
+- **SPI modes 0–3:** `CPOL = (mode >> 1) & 1` (`0` = idle `LOW`, `1` = idle `HIGH`), `CPHA = mode & 1`.
+  Data is sampled on the **RISING** clock edge when `CPOL == CPHA` (modes 0 and 3) and on the
+  **FALLING** edge when `CPOL != CPHA` (modes 1 and 2).
+- **Full-duplex register protocol:** SPI clocks one byte out on MOSI and one byte in on MISO
+  *simultaneously*. Many SPI sensors (BME280, MPU/IMU chips) use bit 7 of byte 0 as `1 = READ`,
+  `0 = WRITE`, and bits `6..0` as the 7-bit register address (`0x00..0x7F`), auto-incrementing the
+  address for every subsequent byte in the same CS frame.
+
+Implement two sub-modes of `espidf spi`:
+
+- **`espidf spi mode`:** each stdin line is `MODE CLK_HZ`. If `MODE` is not in `0..3`, print
+  `ERR invalid_mode`. Otherwise print:
+  `mode=<m> cpol=<0|1> cpha=<0|1> idle=<LOW|HIGH> sample=<RISING|FALLING> period_ns=<1000000000 // CLK_HZ>`.
+- **`espidf spi xfer`:** stdin has two blocks separated by `---`:
+  - Block 1: initial register values `REG=VAL` (hex; all unspecified registers `0x00..0x7F` start at
+    `0x00`).
+  - Block 2: transactions `TX <b0> <b1> ...` (hex bytes on MOSI). On byte 0 (command), MISO shifts out
+    `ff`. For each subsequent byte `i` (`0, 1, ...`) at register `(addr + i) & 0x7F`:
+    - If READ (`b0 & 0x80`): shift out the register's current byte on MISO.
+    - If WRITE (`!(b0 & 0x80)`): store the incoming MOSI byte into that register and shift out `00`.
+  - Print `RX <m0> <m1> ...` (lowercase 2-digit hex) for each transaction.
+
+### On your board (zero extra hardware needed!)
+Run an **SPI loopback test**: jumper **MOSI to MISO** (D10 to D9 on XIAO ESP32-S3, or your chosen
+`SPI2_HOST` MOSI/MISO pair on Waveshare C6). Transmit `"ESP-IDF-SPI"` via `spi_device_transmit` at
+1 MHz (mode 0) and assert `memcmp(tx, rx, len) == 0` in `idf.py monitor`.
+'''
+tests = [
+  { args = ["spi", "mode"], stdin = "0 1000000\n1 10000000\n2 4000000\n3 20000000\n4 1000000\n", expect = "mode=0 cpol=0 cpha=0 idle=LOW sample=RISING period_ns=1000\nmode=1 cpol=0 cpha=1 idle=LOW sample=FALLING period_ns=100\nmode=2 cpol=1 cpha=0 idle=HIGH sample=FALLING period_ns=250\nmode=3 cpol=1 cpha=1 idle=HIGH sample=RISING period_ns=50\nERR invalid_mode" },
+  { args = ["spi", "xfer"], stdin = "0x00=0x60\n0x01=0xaa\n0x02=0x55\n---\nTX 80 00 00 00\nTX 01 12 34\nTX 81 00 00\n", expect = "RX ff 60 aa 55\nRX ff 00 00\nRX ff 12 34" },
+  { args = ["spi", "xfer"], stdin = "0x7f=0xab\n0x00=0xcd\n---\nTX ff 00 00\nTX 7f 99 11\nTX ff 00 00\n", expect = "RX ff ab cd\nRX ff 00 00\nRX ff 99 11" },
+]
+
+[[stages]]
+name = "Partition tables and flash memory layout"
+instructions = '''
+Both your Waveshare ESP32-C6-DEV-KIT-N8 and Seeed XIAO ESP32-S3 carry **8 MB of SPI flash** — double
+ESP-IDF's default 2 MB / 4 MB assumptions. ESP-IDF slices flash according to a **`partitions.csv`**
+table stored at offset `0x8000` (4 KB), so user partitions begin at **`0x9000`**.
+
+Each row has `Name, Type, SubType, Offset, Size, Flags` (comments start with `#`):
+
+- Sizes support `K` (`* 1024`), `M` (`* 1024 * 1024`), hex (`0x...`), or decimal bytes.
+- Every partition size must be a positive multiple of **4 KB (`0x1000`)** (one flash erase sector).
+- **`app`** partitions (`factory`, `ota_0`, `ota_1`) MUST start on a **64 KB (`0x10000`)** boundary
+  (MMU flash-mapping alignment!). **`data`** partitions (`nvs`, `ota`, `phy`, `spiffs`, `littlefs`)
+  must start on a **4 KB (`0x1000`)** boundary.
+- If `Offset` is left blank, ESP-IDF automatically aligns the current cursor up to `0x10000` (for
+  `app`) or `0x1000` (for `data`).
+- Partition names must be unique and 1–15 characters long; no two partitions may overlap; and every
+  partition must fit within `FLASH_MB * 1024 * 1024` bytes.
+
+Build a static `partitions.csv` validator & layout calculator (`espidf partition FLASH_MB`):
+
+- **Command:** `espidf partition FLASH_MB`
+- **Stdin:** a `partitions.csv` file.
+- **Stdout:**
+  - If any error is found, print deduplicated sorted `ERR <reason>` lines:
+    - `invalid name <name>`
+    - `duplicate partition <name>`
+    - `partition <name> size must be positive multiple of 4K`
+    - `partition <name> offset 0x<hex> not aligned to 0x<align>`
+    - `partition <name> exceeds flash size`
+    - `overlap between <prev> and <cur>` (when sorted by offset, then name)
+  - If valid, print each partition in input order:
+    `<name> <type>/<subtype> offset=0x<hex> size=0x<hex> end=0x<hex>`, followed by
+    `free_bytes=<flash_bytes - highest_end>`.
+
+### On your board
+Set `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` and `CONFIG_PARTITION_TABLE_CUSTOM=y` in `sdkconfig.defaults`,
+place your `partitions.csv` in the project root, and run `idf.py partition-table` to verify ESP-IDF
+computes the exact same hex offsets as your validator!
+'''
+tests = [
+  { args = ["partition", "8"], stdin = "# ESP-IDF 8MB OTA partition table\nnvs,      data, nvs,     0x9000,  24K,\notadata,  data, ota,     ,        8K,\nphy_init, data, phy,     ,        4K,\nota_0,    app,  ota_0,   ,        2M,\nota_1,    app,  ota_1,   ,        2M,\nstorage,  data, spiffs,  ,        1M,\n", expect = "nvs data/nvs offset=0x9000 size=0x6000 end=0xf000\notadata data/ota offset=0xf000 size=0x2000 end=0x11000\nphy_init data/phy offset=0x11000 size=0x1000 end=0x12000\nota_0 app/ota_0 offset=0x20000 size=0x200000 end=0x220000\nota_1 app/ota_1 offset=0x220000 size=0x200000 end=0x420000\nstorage data/spiffs offset=0x420000 size=0x100000 end=0x520000\nfree_bytes=3014656" },
+  { args = ["partition", "4"], stdin = "nvs, data, nvs, 0x9000, 16K,\nfactory, app, factory, 0x11000, 1M,\nbad_overlap, data, spiffs, 0x100000, 4M,\n", expect = "ERR overlap between factory and bad_overlap\nERR partition bad_overlap exceeds flash size\nERR partition factory offset 0x11000 not aligned to 0x10000" },
+  { args = ["partition", "4"], stdin = "nvs, data, nvs, 0x9000, 2K,\nnvs, data, nvs, 0x10000, 16K,\nway_too_long_partition_name, data, spiffs, , 64K,\n", expect = "ERR duplicate partition nvs\nERR invalid name way_too_long_partition_name\nERR partition nvs size must be positive multiple of 4K" },
+]
+
+[[stages]]
+name = "Non-Volatile Storage (NVS): namespaces, keys, blobs, and commits"
+instructions = '''
+Forget Arduino's raw `EEPROM` byte offsets. ESP-IDF's **Non-Volatile Storage (`nvs_flash`)** is a
+wear-leveled, power-loss-tolerant key-value store backed by your `nvs` flash partition (Wi-Fi also
+stores calibration data and credentials in NVS automatically!).
+
+Key NVS rules every ESP-IDF developer relies on:
+
+1. Always initialise with the standard recovery idiom: if `nvs_flash_init()` returns
+   `ESP_ERR_NVS_NO_FREE_PAGES` or `ESP_ERR_NVS_NEW_VERSION_FOUND`, call `nvs_flash_erase()` and retry.
+2. Both **namespace** names and **key** names have a strict **15-character maximum** (not counting the
+   null terminator).
+3. Values are strictly **typed** (`i32`, `u32`, `str`, `blob` — reading an `i32` as `u32` or `blob`
+   returns `ESP_ERR_NVS_TYPE_MISMATCH`).
+4. Writes (`nvs_set_*`) and erasures (`nvs_erase_key`) are staged in RAM until you call
+   **`nvs_commit(handle)`** — uncommitted changes vanish across a reboot!
+
+Build a transactional NVS simulator (`espidf nvs`) reading commands from stdin:
+
+- `SET <ns> <key> <type> <value>` (`type` in `i32`, `u32`, `str`, `blob` as even-length hex):
+  - Reject namespace or key length outside `1..15` with `ERR ESP_ERR_NVS_KEY_TOO_LONG`.
+  - Reject out-of-range `i32` (`[-2^31, 2^31-1]`), `u32` (`[0, 2^32-1]`), or invalid hex `blob` with
+    `ERR ESP_ERR_INVALID_ARG`.
+  - Stage the entry (normalize `blob` hex to lowercase) and print `OK`.
+- `GET <ns> <key> <type>` -> check staged then committed state; print `VAL <value>`,
+  `ERR ESP_ERR_NVS_NOT_FOUND`, or `ERR ESP_ERR_NVS_TYPE_MISMATCH`.
+- `ERASE <ns> <key>` -> if absent, print `ERR ESP_ERR_NVS_NOT_FOUND`; else stage deletion and print `OK`.
+- `COMMIT <ns>` -> flush all staged writes/deletes in `<ns>` to committed flash (remove `<ns>` from
+  committed namespaces if it becomes empty) and print `OK`.
+- `REBOOT` -> discard all uncommitted staged changes and print `REBOOTED`.
+- `STATS` -> print `namespaces=<committed_ns_count> committed_keys=<k> dirty_keys=<staged_entry_count>`.
+
+### On your board
+In `app_main()`, open namespace `"sys"` with `nvs_open("sys", NVS_READWRITE, &h)`, read `boot_count`
+(defaulting to `0` on `ESP_ERR_NVS_NOT_FOUND`), increment it, call `nvs_set_u32` + `nvs_commit`, and
+press the RESET button on your board twice. Watch `boot_count` survive power cycles in `idf.py monitor`.
+'''
+tests = [
+  { args = ["nvs"], stdin = "SET sys boot_count u32 1\nGET sys boot_count u32\nCOMMIT sys\nSET sys boot_count u32 2\nSET sys temp_note str unsaved\nSTATS\nREBOOT\nGET sys boot_count u32\nGET sys temp_note str\nSTATS\n", expect = "OK\nVAL 1\nOK\nOK\nOK\nnamespaces=1 committed_keys=1 dirty_keys=2\nREBOOTED\nVAL 1\nERR ESP_ERR_NVS_NOT_FOUND\nnamespaces=1 committed_keys=1 dirty_keys=0" },
+  { args = ["nvs"], stdin = "SET sensor cal_blob blob deadbeef\nGET sensor cal_blob blob\nGET sensor cal_blob i32\nSET sensor this_key_is_sixteen i32 5\nSET sensor bad_u32 u32 -1\nERASE sensor missing_key\nERASE sensor cal_blob\nCOMMIT sensor\nGET sensor cal_blob blob\nSTATS\n", expect = "OK\nVAL deadbeef\nERR ESP_ERR_NVS_TYPE_MISMATCH\nERR ESP_ERR_NVS_KEY_TOO_LONG\nERR ESP_ERR_INVALID_ARG\nERR ESP_ERR_NVS_NOT_FOUND\nOK\nOK\nERR ESP_ERR_NVS_NOT_FOUND\nnamespaces=0 committed_keys=0 dirty_keys=0" },
+]
+
+[[stages]]
+name = "Wi-Fi station and the esp_event state machine"
+instructions = '''
+In ESP-IDF, Wi-Fi is **asynchronous and event-driven** — never poll `WiFi.status()` in a `delay()`
+loop. The canonical station (STA) startup sequence is:
+
+1. `nvs_flash_init()` (Wi-Fi needs NVS), `esp_netif_init()`, `esp_event_loop_create_default()`, and
+   `esp_netif_create_default_wifi_sta()`.
+2. Register callbacks with `esp_event_handler_instance_register` for `WIFI_EVENT` and
+   `IP_EVENT_STA_GOT_IP`.
+3. Call `esp_wifi_init`, `esp_wifi_set_mode(WIFI_MODE_STA)`, `esp_wifi_set_config`, and
+   `esp_wifi_start()`, then wait on a FreeRTOS **Event Group** (`xEventGroupWaitBits`) for
+   `WIFI_CONNECTED_BIT` or `WIFI_FAIL_BIT`.
+
+On `WIFI_EVENT_STA_DISCONNECTED`, a production driver does not hammer the AP every millisecond — it
+uses **capped exponential backoff** (`min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2^retries)`) up to
+`MAX_RETRIES`, then signals `WIFI_FAIL_BIT`. (Both boards use the exact same ESP-IDF Wi-Fi API: your
+Waveshare C6 adds 2.4 GHz Wi-Fi 6 / 802.11ax, while XIAO S3 uses 2.4 GHz Wi-Fi 4.)
+
+Implement the Wi-Fi STA `esp_event` state machine (`espidf wifi MAX_RETRIES BASE_BACKOFF_MS MAX_BACKOFF_MS`):
+
+- **Stdin:** one event per line:
+  - `WIFI_EVENT_STA_START` -> print `ACTION connect`
+  - `WIFI_EVENT_STA_CONNECTED` -> reset `retries = 0`, print `STATE WAIT_IP`
+  - `IP_EVENT_STA_GOT_IP <ip>` -> reset `retries = 0`, print `CONNECTED ip=<ip> bits=CONNECTED`
+  - `WIFI_EVENT_STA_DISCONNECTED <reason>` -> if `retries < MAX_RETRIES`, compute
+    `delay = min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * (1 << retries))`, increment `retries`, and print
+    `RETRY attempt=<retries>/<MAX_RETRIES> backoff_ms=<delay> reason=<reason>`; else print
+    `FAILED reason=<reason> bits=FAIL`.
+  - `RECONNECT` -> manual reconnect trigger: reset `retries = 0` and print `ACTION connect`.
+
+### On your board
+Put your SSID and password in `main/Kconfig.projbuild` (configured via `idf.py menuconfig`, never
+committed to git!). Flash the station example onto either board and verify `I (...) wifi_sta: got ip:
+192.168.x.x` in `idf.py monitor`.
+'''
+tests = [
+  { args = ["wifi", "3", "500", "2000"], stdin = "WIFI_EVENT_STA_START\nWIFI_EVENT_STA_DISCONNECTED 201\nWIFI_EVENT_STA_DISCONNECTED 201\nWIFI_EVENT_STA_CONNECTED\nIP_EVENT_STA_GOT_IP 192.168.1.42\nWIFI_EVENT_STA_DISCONNECTED 200\n", expect = "ACTION connect\nRETRY attempt=1/3 backoff_ms=500 reason=201\nRETRY attempt=2/3 backoff_ms=1000 reason=201\nSTATE WAIT_IP\nCONNECTED ip=192.168.1.42 bits=CONNECTED\nRETRY attempt=1/3 backoff_ms=500 reason=200" },
+  { args = ["wifi", "3", "1000", "2500"], stdin = "WIFI_EVENT_STA_START\nWIFI_EVENT_STA_DISCONNECTED 201\nWIFI_EVENT_STA_DISCONNECTED 201\nWIFI_EVENT_STA_DISCONNECTED 201\nWIFI_EVENT_STA_DISCONNECTED 201\nRECONNECT\nWIFI_EVENT_STA_CONNECTED\nIP_EVENT_STA_GOT_IP 10.0.0.15\n", expect = "ACTION connect\nRETRY attempt=1/3 backoff_ms=1000 reason=201\nRETRY attempt=2/3 backoff_ms=2000 reason=201\nRETRY attempt=3/3 backoff_ms=2500 reason=201\nFAILED reason=201 bits=FAIL\nACTION connect\nSTATE WAIT_IP\nCONNECTED ip=10.0.0.15 bits=CONNECTED" },
+]
+
+[[stages]]
+name = "HTTP server (esp_http_server) routing and framing"
+instructions = '''
+ESP-IDF ships a lightweight, production-grade HTTP server component: **`esp_http_server`**. You start
+it when Wi-Fi obtains an IP (`httpd_start(&server, &config)`), register route handlers with
+`httpd_register_uri_handler(server, &uri_struct)`, read query parameters with
+`httpd_req_get_url_query_str` + `httpd_query_key_value`, read POST bodies via `httpd_req_recv`, and
+reply using `httpd_resp_set_type` + `httpd_resp_send`.
+
+Build a host-testable HTTP/1.1 router & response framer (`espidf httpd`) that reads one raw HTTP/1.1
+request from stdin and prints the exact HTTP/1.1 response:
+
+- **Routes:**
+  - `GET /health` -> `200 OK`, `{"status":"ok"}`
+  - `GET /api/info` -> `200 OK`, `{"fw":"espidf-tutor","targets":["esp32c6","esp32s3"]}`
+  - `GET /api/echo?msg=<val>` -> `200 OK`, `{"msg":"<val>"}` (if `msg` query parameter is missing or
+    empty -> `400 Bad Request`, `{"error":"missing msg"}`)
+  - `POST /api/config` -> body must be `key=value` with non-empty key and value, and the
+    case-insensitive `Content-Length` header must be present and match the body's UTF-8 byte length.
+    Reply `200 OK`, `{"updated":"<key>","value":"<value>"}` (otherwise `400 Bad Request`,
+    `{"error":"invalid body"}`).
+  - Any known path with an unsupported method -> `405 Method Not Allowed`,
+    `{"error":"method not allowed"}`.
+  - Any unknown path -> `404 Not Found`, `{"error":"not found"}`.
+- **Stdout format:**
+  ```text
+  HTTP/1.1 <STATUS>
+  Content-Type: application/json
+  Content-Length: <BYTE_LEN>
+
+  <BODY>
+  ```
+
+### On your board
+Start `httpd_start()` inside your `IP_EVENT_STA_GOT_IP` handler (and call `httpd_stop()` on
+disconnect). From Windows PowerShell on the same Wi-Fi network, run
+`curl.exe http://<esp-ip>/health` and `curl.exe http://<esp-ip>/api/info` and confirm `200 OK`.
+'''
+tests = [
+  { args = ["httpd"], stdin = "GET /health HTTP/1.1\nHost: 192.168.1.42\n\n", expect = "HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 15\n\n{\"status\":\"ok\"}" },
+  { args = ["httpd"], stdin = "GET /api/info HTTP/1.1\nHost: esp.local\n\n", expect = "HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 53\n\n{\"fw\":\"espidf-tutor\",\"targets\":[\"esp32c6\",\"esp32s3\"]}" },
+  { args = ["httpd"], stdin = "GET /api/echo?msg=hello_esp HTTP/1.1\nHost: esp.local\n\n", expect = "HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 19\n\n{\"msg\":\"hello_esp\"}" },
+  { args = ["httpd"], stdin = "GET /api/echo HTTP/1.1\nHost: esp.local\n\n", expect = "HTTP/1.1 400 Bad Request\nContent-Type: application/json\nContent-Length: 23\n\n{\"error\":\"missing msg\"}" },
+  { args = ["httpd"], stdin = "POST /api/config HTTP/1.1\nHost: esp.local\nContent-Length: 11\n\ninterval=30", expect = "HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: 35\n\n{\"updated\":\"interval\",\"value\":\"30\"}" },
+  { args = ["httpd"], stdin = "POST /api/config HTTP/1.1\nHost: esp.local\nContent-Length: 5\n\ninterval=30", expect = "HTTP/1.1 400 Bad Request\nContent-Type: application/json\nContent-Length: 24\n\n{\"error\":\"invalid body\"}" },
+  { args = ["httpd"], stdin = "DELETE /health HTTP/1.1\nHost: esp.local\n\n", expect = "HTTP/1.1 405 Method Not Allowed\nContent-Type: application/json\nContent-Length: 30\n\n{\"error\":\"method not allowed\"}" },
+  { args = ["httpd"], stdin = "GET /unknown HTTP/1.1\nHost: esp.local\n\n", expect = "HTTP/1.1 404 Not Found\nContent-Type: application/json\nContent-Length: 21\n\n{\"error\":\"not found\"}" },
+]
+
+[[stages]]
+name = "HTTP client (esp_http_client) and telemetry classification"
+instructions = '''
+When your board pushes sensor readings *out* to a server or webhook, ESP-IDF uses
+**`esp_http_client`** (`esp_http_client_init`, `esp_http_client_set_method`,
+`esp_http_client_set_header`, `esp_http_client_set_post_field`, `esp_http_client_perform`, and
+`esp_http_client_cleanup` — always clean up or you will leak sockets and heap!). For HTTPS, set
+`.crt_bundle_attach = esp_crt_bundle_attach` so ESP-IDF verifies TLS certificates against its built-in
+Mozilla CA bundle.
+
+Good IoT firmware also classifies HTTP status codes carefully:
+
+- **`200..299` -> `SUCCESS`** (mark reading delivered)
+- **`429` or `500..599` -> `RETRY`** (rate-limited or transient server failure — keep in queue and back off)
+- **All other codes (e.g. `400`, `401`, `404`) -> `FATAL`** (retrying a bad payload will never succeed)
+
+Implement two sub-modes of `espidf httpc`:
+
+- **`espidf httpc build-post`:** stdin line 1 is a URL (`http://host[:port][/path]` or `https://...`),
+  line 2 is a JSON payload. Strip default port `:80` (for `http://`) or `:443` (for `https://`) from
+  the `Host` header, default an empty path to `/`, and print the exact HTTP/1.1 POST request:
+  ```text
+  POST <path> HTTP/1.1
+  Host: <host_or_host_port>
+  Content-Type: application/json
+  Content-Length: <byte_len>
+
+  <body_line>
+  ```
+- **`espidf httpc parse-resp`:** stdin is a raw HTTP/1.1 response. Extract the numeric status code,
+  classification (`SUCCESS`, `RETRY`, `FATAL`), base `Content-Type` (lowercase, stripping any `; ...`
+  parameters, or `none` if header absent), and byte length of the body (excluding a single trailing
+  newline). Print:
+  `status=<code> class=<cls> content_type=<ct> body_bytes=<n>`.
+
+### On your board
+Run a tiny local HTTP listener on your Windows PC and point `esp_http_client` on your C6 or XIAO S3 at
+`http://<windows-lan-ip>:8080/ingest`. Confirm `esp_http_client_get_status_code(client) == 200` and
+verify zero heap leak across 10 consecutive POSTs.
+'''
+tests = [
+  { args = ["httpc", "build-post"], stdin = "http://192.168.1.10:8080/ingest\n{\"temp\":24.5}\n", expect = "POST /ingest HTTP/1.1\nHost: 192.168.1.10:8080\nContent-Type: application/json\nContent-Length: 13\n\n{\"temp\":24.5}" },
+  { args = ["httpc", "build-post"], stdin = "http://telemetry.local:80\n{\"ok\":true}\n", expect = "POST / HTTP/1.1\nHost: telemetry.local\nContent-Type: application/json\nContent-Length: 11\n\n{\"ok\":true}" },
+  { args = ["httpc", "parse-resp"], stdin = "HTTP/1.1 201 Created\nContent-Type: application/json; charset=utf-8\n\n{\"id\":7}\n", expect = "status=201 class=SUCCESS content_type=application/json body_bytes=8" },
+  { args = ["httpc", "parse-resp"], stdin = "HTTP/1.1 503 Service Unavailable\nContent-Type: text/plain\n\nbusy\n", expect = "status=503 class=RETRY content_type=text/plain body_bytes=4" },
+  { args = ["httpc", "parse-resp"], stdin = "HTTP/1.1 404 Not Found\n\nmissing\n", expect = "status=404 class=FATAL content_type=none body_bytes=7" },
+]
+
+[[stages]]
+name = "Memory diagnostics, heap caps, and stack high-water triage"
+instructions = '''
+Most mysterious ESP32 crashes come down to one of two resource limits: **heap fragmentation** (plenty
+of total free bytes, but no contiguous block big enough for a TLS buffer or DMA descriptor) or **task
+stack overflow**. ESP-IDF exposes exact telemetry for both:
+
+- **Capability-tagged heap (`esp_heap_caps.h`):** `heap_caps_get_free_size(cap)` and
+  `heap_caps_get_largest_free_block(cap)` for `MALLOC_CAP_INTERNAL`, `MALLOC_CAP_DMA`, and (on your
+  Seeed XIAO ESP32-S3 only!) `MALLOC_CAP_SPIRAM` (8 MB Octal PSRAM). Your Waveshare ESP32-C6-DEV-KIT-N8
+  has **no PSRAM**, so querying `SPIRAM` on `esp32c6` is a config error.
+- **Stack high-water mark (`uxTaskGetStackHighWaterMark(NULL)`):** returns the minimum free stack
+  bytes ever observed for that task (remember: bytes in ESP-IDF!).
+
+Build a telemetry health analyzer (`espidf diag TARGET`):
+
+- **Stdin:** lines of `HEAP <CAP> <free_bytes> <largest_block_bytes>` and
+  `STACK <task_name> <allocated_bytes> <high_water_free_bytes>`.
+- **Rules:**
+  - `HEAP`: if `TARGET == esp32c6` and `CAP == SPIRAM`, print `ERR SPIRAM invalid on esp32c6` (counts
+    as `CRIT` toward `overall`). Otherwise compute `frag = 0.0` if `free == 0` else
+    `(1.0 - largest / free) * 100.0`. Status is `CRIT` if `free < 16384` or `largest < 8192`, else
+    `WARN` if `frag >= 50.0`, else `OK`. Print:
+    `HEAP <CAP> free=<free> largest=<largest> frag=<frag:.2f>% status=<S>`.
+  - `STACK`: `used = allocated - high_water`, `pct = (used / allocated) * 100.0`. Status is `CRIT` if
+    `high_water < 512`, else `WARN` if `pct >= 80.0`, else `OK`. Print:
+    `STACK <name> used=<used>/<allocated> (<pct:.2f>%) free=<high_water> status=<S>`.
+  - Final line: `overall=<OK|WARN|CRIT>` (worst severity seen across all lines).
+
+### On your board
+Add a 5-second diagnostic task printing `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)`,
+`heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)`, and `uxTaskGetStackHighWaterMark(NULL)`.
+Compare the extra ~8 MB `MALLOC_CAP_SPIRAM` reported on XIAO ESP32-S3 against Waveshare ESP32-C6.
+'''
+tests = [
+  { args = ["diag", "esp32s3"], stdin = "HEAP INTERNAL 180000 120000\nHEAP SPIRAM 8000000 7900000\nSTACK sensor_task 4096 1800\nSTACK httpd_task 4096 600\n", expect = "HEAP INTERNAL free=180000 largest=120000 frag=33.33% status=OK\nHEAP SPIRAM free=8000000 largest=7900000 frag=1.25% status=OK\nSTACK sensor_task used=2296/4096 (56.05%) free=1800 status=OK\nSTACK httpd_task used=3496/4096 (85.35%) free=600 status=WARN\noverall=WARN" },
+  { args = ["diag", "esp32c6"], stdin = "HEAP INTERNAL 40000 12000\nHEAP SPIRAM 100000 100000\nSTACK main_task 3072 256\n", expect = "HEAP INTERNAL free=40000 largest=12000 frag=70.00% status=WARN\nERR SPIRAM invalid on esp32c6\nSTACK main_task used=2816/3072 (91.67%) free=256 status=CRIT\noverall=CRIT" },
+  { args = ["diag", "esp32c6"], stdin = "HEAP INTERNAL 120000 90000\nHEAP DMA 64000 48000\nSTACK sensor_task 4096 2048\n", expect = "HEAP INTERNAL free=120000 largest=90000 frag=25.00% status=OK\nHEAP DMA free=64000 largest=48000 frag=25.00% status=OK\nSTACK sensor_task used=2048/4096 (50.00%) free=2048 status=OK\noverall=OK" },
+]
+
+[[stages]]
+name = "Capstone: I2C sensor logger with NVS ring buffer and HTTP API"
+instructions = '''
+Time to wire the whole ESP-IDF stack into one cohesive firmware node:
+
+- **I2C sensor acquisition (stage 10):** decode 6-byte SHT3x frames with CRC-8 verification.
+- **Structured logging (stage 4):** emit `ESP_LOG`-formatted `I`/`W`/`E` records with timestamps.
+- **NVS ring-buffered persistence (stage 13):** store up to `RING_CAP` readings in a circular buffer
+  (`head` wraps modulo `RING_CAP`, `count` caps at `RING_CAP`). Changes stay staged until `COMMIT` and
+  roll back to the last committed snapshot on `REBOOT`.
+- **HTTP server API (stage 15):** serve live and historical readings as JSON over HTTP.
+
+Implement `espidf capstone RING_CAP`, reading interleaved events from stdin:
+
+- `SAMPLE <ts_ms> <6 hex bytes>`:
+  - Decode the SHT3x frame with CRC-8. On CRC failure, log `E (<ts_ms>) sensor: i2c crc error` and do
+    not modify the buffer.
+  - On success, store `(ts_ms, temp_c, rh_pct)` into `slot = head`, advance `head = (head + 1) % RING_CAP`,
+    set `count = min(count + 1, RING_CAP)`, and log
+    `I (<ts_ms>) sensor: stored temp=<temp_c:.2f>C rh=<rh_pct:.2f>% slot=<slot>`.
+- `COMMIT <ts_ms>`: persist the current ring buffer to flash and log
+  `I (<ts_ms>) nvs: committed count=<count>`.
+- `REBOOT <ts_ms>`: discard uncommitted writes, restore the last committed ring buffer, and log
+  `W (<ts_ms>) sys: rebooted restored=<count>`.
+- `HTTP <METHOD> <PATH>`: print `HTTP <status_code> <json_body>`:
+  - `GET /api/latest`: `404 {"error":"no readings"}` if empty, else
+    `200 {"ts":<ts>,"temp_c":<t:.2f>,"rh_pct":<h:.2f>}`.
+  - `GET /api/history`: `200 {"count":<count>,"readings":[...]}` ordered **oldest to newest**.
+  - `DELETE /api/history`: clear the staged ring buffer (`head=0, count=0`; uncommitted until `COMMIT`)
+    and print `200 {"cleared":true}`.
+  - `GET /api/stats`: `404 {"error":"no readings"}` if empty, else
+    `200 {"count":<count>,"min_temp_c":<min:.2f>,"max_temp_c":<max:.2f>,"avg_temp_c":<avg:.2f>}`.
+  - Known path with wrong method -> `405 {"error":"method not allowed"}`.
+  - Unknown path -> `404 {"error":"not found"}`.
+
+### On your board (end-to-end deployment)
+Combine the real ESP-IDF drivers you practiced across stages 1–17 into a single multi-component project:
+1. `components/sensor/`: `driver/i2c_master.h` polling an SHT3x (or a mock frame generator if no sensor
+   is wired yet) every 5 seconds on **GPIO6/7** (Waveshare C6) or **D4=GPIO5 / D5=GPIO6** (XIAO S3).
+2. `components/storage/`: NVS ring buffer (`nvs_set_blob` + `nvs_commit`) in namespace `"sensor"`,
+   protected by an `xSemaphoreCreateMutex()` handle shared with the HTTP task.
+3. `main/`: Wi-Fi STA (`esp_event` + exponential backoff) + `esp_http_server` exposing `/api/latest`,
+   `/api/history`, and `/api/stats`, plus status blink on GPIO8 (WS2812 on C6) or GPIO21 (LED on S3).
+4. Flash with `idf.py -p COMx flash monitor`, power-cycle the board, and run
+   `curl.exe http://<esp-ip>/api/history` to confirm readings persisted across reboot!
+'''
+tests = [
+  { args = ["capstone", "3"], stdin = "HTTP GET /api/latest\nSAMPLE 1000 66 66 93 80 00 a2\nSAMPLE 2000 66 66 92 80 00 a2\nSAMPLE 3000 5e b8 0d 99 99 be\nCOMMIT 3100\nSAMPLE 4000 73 33 01 66 66 93\nHTTP GET /api/history\nHTTP GET /api/stats\nREBOOT 5000\nHTTP GET /api/history\nSAMPLE 6000 73 33 01 66 66 93\nSAMPLE 7000 40 00 08 cc cc a5\nHTTP GET /api/latest\nHTTP GET /api/history\nHTTP GET /api/stats\nHTTP POST /api/latest\nHTTP DELETE /api/history\nHTTP GET /api/latest\n", expect = "HTTP 404 {\"error\":\"no readings\"}\nI (1000) sensor: stored temp=25.00C rh=50.00% slot=0\nE (2000) sensor: i2c crc error\nI (3000) sensor: stored temp=19.75C rh=60.00% slot=1\nI (3100) nvs: committed count=2\nI (4000) sensor: stored temp=33.75C rh=40.00% slot=2\nHTTP 200 {\"count\":3,\"readings\":[{\"ts\":1000,\"temp_c\":25.00,\"rh_pct\":50.00},{\"ts\":3000,\"temp_c\":19.75,\"rh_pct\":60.00},{\"ts\":4000,\"temp_c\":33.75,\"rh_pct\":40.00}]}\nHTTP 200 {\"count\":3,\"min_temp_c\":19.75,\"max_temp_c\":33.75,\"avg_temp_c\":26.17}\nW (5000) sys: rebooted restored=2\nHTTP 200 {\"count\":2,\"readings\":[{\"ts\":1000,\"temp_c\":25.00,\"rh_pct\":50.00},{\"ts\":3000,\"temp_c\":19.75,\"rh_pct\":60.00}]}\nI (6000) sensor: stored temp=33.75C rh=40.00% slot=2\nI (7000) sensor: stored temp=-1.25C rh=80.00% slot=0\nHTTP 200 {\"ts\":7000,\"temp_c\":-1.25,\"rh_pct\":80.00}\nHTTP 200 {\"count\":3,\"readings\":[{\"ts\":3000,\"temp_c\":19.75,\"rh_pct\":60.00},{\"ts\":6000,\"temp_c\":33.75,\"rh_pct\":40.00},{\"ts\":7000,\"temp_c\":-1.25,\"rh_pct\":80.00}]}\nHTTP 200 {\"count\":3,\"min_temp_c\":-1.25,\"max_temp_c\":33.75,\"avg_temp_c\":17.42}\nHTTP 405 {\"error\":\"method not allowed\"}\nHTTP 200 {\"cleared\":true}\nHTTP 404 {\"error\":\"no readings\"}" },
+  { args = ["capstone", "2"], stdin = "SAMPLE 100 66 66 93 80 00 a2\nSAMPLE 200 5e b8 0d 99 99 be\nSAMPLE 300 40 00 08 cc cc a5\nCOMMIT 350\nREBOOT 400\nHTTP GET /api/history\nHTTP GET /api/stats\nHTTP GET /nope\n", expect = "I (100) sensor: stored temp=25.00C rh=50.00% slot=0\nI (200) sensor: stored temp=19.75C rh=60.00% slot=1\nI (300) sensor: stored temp=-1.25C rh=80.00% slot=0\nI (350) nvs: committed count=2\nW (400) sys: rebooted restored=2\nHTTP 200 {\"count\":2,\"readings\":[{\"ts\":200,\"temp_c\":19.75,\"rh_pct\":60.00},{\"ts\":300,\"temp_c\":-1.25,\"rh_pct\":80.00}]}\nHTTP 200 {\"count\":2,\"min_temp_c\":-1.25,\"max_temp_c\":19.75,\"avg_temp_c\":9.25}\nHTTP 404 {\"error\":\"not found\"}" },
+]
