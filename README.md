@@ -26,6 +26,7 @@ results, reviewer notes and hints, and updates live as you commit.
 |---|---|---|---|
 | [`challenges/wc`](challenges/wc) | 3 | any | A tiny `wc`: lines, words, bytes |
 | [`challenges/pid`](challenges/pid) | 8 | any (written for C) | A PID controller with clamping, anti-windup, a plant simulator and a gain tuner |
+| [`challenges/esp-idf`](challenges/esp-idf) | 18 | any (C or Python) | ESP-IDF from scratch for ESP32-C6 & ESP32-S3: `idf.py` workflow, CMake components, `sdkconfig`, `ESP_LOG`, GPIO, FreeRTOS tasks/queues/mutexes, timers, ISRs, I2C, SPI, partitions, NVS, Wi-Fi STA, HTTP server/client, diagnostics, and an I2C→NVS→HTTP capstone |
 | [`challenges/rl`](challenges/rl) | 24 | Python + numpy | Reinforcement learning from scratch: CartPole and Pendulum physics, tabular Q-learning, an MLP with backprop and Adam, DQN, PPO, and hyperparameter search |
 
 The tests only see your program's stdin and stdout, so any course can be done in any language. The

@@ -9,7 +9,7 @@
 Any agent picking up an issue, designing a feature, or authoring a course in this repository should align with the owner's explicit direction:
 
 1. **Prime Goal — Complete `build-your-own-x` Coverage & Deep Technical Courses:**
-   - A north-star goal for `tutor` is covering **every single category** in [`codecrafters-io/build-your-own-x`](https://github.com/codecrafters-io/build-your-own-x) (all 30 categories: 3D Renderer, AI Model, Augmented Reality, BitTorrent Client, Blockchain, Bot, CLI Tool, Database, Distributed Systems, Docker, Emulator/VM, Front-end Framework, Game, Git, Memory Allocator, Network Stack, Neural Network, Operating System, Physics Engine, Processor, Programming Language, Regex Engine, Search Engine, Shell, Template Engine, Text Editor, Visual Recognition, Voxel Engine, Web Browser, Web Server), alongside rigorous engineering tracks like [`challenges/pid`](challenges/pid) and [`challenges/rl`](challenges/rl).
+   - A north-star goal for `tutor` is covering **every single category** in [`codecrafters-io/build-your-own-x`](https://github.com/codecrafters-io/build-your-own-x) (all 30 categories: 3D Renderer, AI Model, Augmented Reality, BitTorrent Client, Blockchain, Bot, CLI Tool, Database, Distributed Systems, Docker, Emulator/VM, Front-end Framework, Game, Git, Memory Allocator, Network Stack, Neural Network, Operating System, Physics Engine, Processor, Programming Language, Regex Engine, Search Engine, Shell, Template Engine, Text Editor, Visual Recognition, Voxel Engine, Web Browser, Web Server), alongside rigorous engineering tracks like [`challenges/pid`](challenges/pid), [`challenges/esp-idf`](challenges/esp-idf), and [`challenges/rl`](challenges/rl).
    - Coverage progress is tracked in [`docs/dashboard.html`](docs/dashboard.html) (Mission Control).
    - Course stages must teach the underlying math, physics, or systems concepts clearly without giving away solution code, while reference solutions under `challenges/<slug>/reference/` must be deterministic, self-contained, and verified against every test.
 
@@ -46,11 +46,14 @@ tutor/
 │   ├── pid/                    # 8-stage course: discrete PID controller, plant sim, IAE tuner
 │   │   ├── challenge.toml
 │   │   └── reference/main.py
+│   ├── esp-idf/                # 18-stage course: ESP-IDF from scratch for ESP32-C6 & ESP32-S3
+│   │   ├── challenge.toml
+│   │   └── reference/main.py
 │   └── rl/                     # 24-stage course: RL from scratch (CartPole, Pendulum, Q-learning, MLP, DQN, PPO, HPO)
 │       ├── challenge.toml
 │       └── reference/main.py
 └── .github/workflows/
-    ├── ci.yml                  # CI: rustfmt, clippy, build, 35-stage verification (Ubuntu + Windows), docs check
+    ├── ci.yml                  # CI: rustfmt, clippy, build, 53-stage verification (Ubuntu + Windows), docs check
     └── pages.yml               # CD: deploys docs/ (Overview + Mission Control dashboard) to GitHub Pages
 ```
 
@@ -74,6 +77,7 @@ Before opening a PR or concluding a task, agents **must** verify their changes l
 3. **Verify a Single Course Quickly:**
    ```sh
    cargo run -- verify challenges/pid
+   cargo run -- verify challenges/esp-idf
    cargo run -- verify challenges/rl
    ```
 

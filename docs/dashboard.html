@@ -547,7 +547,7 @@ footer { font-family: var(--mono); font-size: 12px; color: var(--muted); border-
       <span class="label">Build Your Own X Coverage</span>
       <div class="kpi-val"><span id="kpi-byox-pct">—</span> <small id="kpi-byox-count">of 30 categories</small></div>
       <div class="bar-track" id="kpi-byox-bar" aria-label="Build your own X coverage"></div>
-      <div class="kpi-meta">+ bonus Control Systems (<code>challenges/pid</code>)</div>
+      <div class="kpi-meta">+ bonus Control Systems (<code>challenges/pid</code>) &amp; Embedded ESP-IDF (<code>challenges/esp-idf</code>)</div>
     </article>
   </section>
 
@@ -626,7 +626,7 @@ footer { font-family: var(--mono); font-size: 12px; color: var(--muted); border-
       <div class="pipe-step"><span class="label">01 · Format</span><strong>cargo fmt</strong><p>Enforces Rust formatting across <code>src/</code> on every push &amp; PR.</p></div>
       <div class="pipe-step"><span class="label">02 · Lint</span><strong>clippy -D</strong><p>Zero-warning lint pass on <code>--all-targets --locked</code>.</p></div>
       <div class="pipe-step"><span class="label">03 · Build</span><strong>Ubuntu + Win</strong><p>Compiles locked targets on Linux and Windows runners.</p></div>
-      <div class="pipe-step"><span class="label">04 · Verify</span><strong>35 Stages</strong><p>Runs <code>wc</code>, <code>pid</code>, and <code>rl</code> reference solutions with <code>TUTOR_LLM=off</code>.</p></div>
+      <div class="pipe-step"><span class="label">04 · Verify</span><strong>53 Stages</strong><p>Runs <code>wc</code>, <code>pid</code>, <code>esp-idf</code>, and <code>rl</code> reference solutions with <code>TUTOR_LLM=off</code>.</p></div>
       <div class="pipe-step"><span class="label">05 · Docs Check</span><strong>HTML5 Gate</strong><p>Verifies doctype, UTF-8 charset, and viewport meta on <code>docs/</code>.</p></div>
       <div class="pipe-step"><span class="label">06 · Deploy</span><strong>GitHub Pages</strong><p>Publishes <code>docs/index.html</code> &amp; <code>dashboard.html</code> on push to <code>main</code>.</p></div>
     </div>
@@ -898,7 +898,7 @@ function classifyTrack(issue) {
   if (text.includes("ci workflow") || text.includes("ci.yml") || text.includes("pages")) return "CI/CD & Deploy";
   if (text.includes("claude") || text.includes("last_commit_diff") || text.includes("current_hint") || text.includes("ollama") || text.includes("review")) return "Reasoning & AI";
   if (text.includes("docs/index.html") || text.includes("src/web/index.html") || text.includes("accessibility") || text.includes("quirks mode")) return "Design & Web";
-  if (text.includes("challenges/") || text.includes("rl stage") || text.includes("pid") || text.includes("categorical")) return "Course Structure";
+  if (text.includes("challenges/") || text.includes("rl stage") || text.includes("pid") || text.includes("esp-idf") || text.includes("categorical")) return "Course Structure";
   return "Core Runner";
 }
 
